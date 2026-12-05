@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="">
+  <title>Analyst Sign In · BlueWatch SOC</title>
+  <link rel="stylesheet" href="/css/styles.css">
+  <script type="module" src="/js/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="login-brand">
+      <div class="brand-mark" aria-hidden="true">BW</div>
+      <div class="brand-text">
+        <strong>BlueWatch</strong>
+        <small>Enterprise SOC Console</small>
+      </div>
+    </div>
+    <p class="eyebrow">SECURITY OPERATIONS AUTHENTICATION</p>
+    <h1>Sign in to SOC Workstation</h1>
+    <p class="muted mb-16">Authenticate with your BlueWatch operator credentials to monitor events, triage alerts, and manage incidents.</p>
+    <div class="notice notice-error mb-16" id="loginError" role="alert" hidden></div>
+    <form id="loginForm" class="stack-form">
+      <div>
+        <label for="username">Operator username</label>
+        <input id="username" name="username" type="text" maxlength="32" autocomplete="username" placeholder="Enter operator username" required autofocus>
+      </div>
+      <div>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" maxlength="200" autocomplete="current-password" placeholder="Enter password" required>
+      </div>
+      <button class="button button-primary button-wide mt-12" type="submit" disabled>Authenticate</button>
+    </form>
+    <p class="login-footnote">Local SQLite SOC platform · Protected by salted scrypt, HttpOnly session, and CSRF validation.</p>
+  </main>
+</body>
+</html>
