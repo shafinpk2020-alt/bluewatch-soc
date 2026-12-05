@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="">
+  <title>BlueWatch · Enterprise SOC Platform</title>
+  <link rel="stylesheet" href="/css/styles.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<div class="app-shell" id="appShell" hidden>
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="#/dashboard" aria-label="BlueWatch SOC home">
+      <span class="brand-mark">BW</span>
+      <span class="brand-text">
+        <strong>BlueWatch</strong>
+        <small>SOC Workstation</small>
+      </span>
+    </a>
+
+    <p class="sidebar-group-label">Security Operations</p>
+    <nav class="side-nav" aria-label="Main SOC navigation">
+      <button class="nav-item active" data-view="dashboard" type="button"><span class="nav-icon">◫</span>Overview Dashboard</button>
+      <button class="nav-item" data-view="events" type="button"><span class="nav-icon">≡</span>Security Events</button>
+      <button class="nav-item" data-view="threats" type="button"><span class="nav-icon">⌖</span>Threat Detection</button>
+      <button class="nav-item" data-view="incidents" type="button"><span class="nav-icon">⚑</span>Incident Management<span class="nav-badge" id="navIncidentsBadge" hidden>0</span></button>
+
+      <p class="sidebar-group-label">Network &amp; Intelligence</p>
+      <button class="nav-item" data-view="network" type="button"><span class="nav-icon">⇄</span>Network Monitoring</button>
+      <button class="nav-item" data-view="intel" type="button"><span class="nav-icon">◎</span>IP Intelligence</button>
+      <button class="nav-item" data-view="alerts" type="button"><span class="nav-icon">◈</span>Alerts &amp; Notifications<span class="nav-badge" id="navAlertsBadge" hidden>0</span></button>
+      <button class="nav-item" data-view="reports" type="button"><span class="nav-icon">▤</span>Reports &amp; Analytics</button>
+
+      <p class="sidebar-group-label">Administration</p>
+      <button class="nav-item" data-view="system" type="button"><span class="nav-icon">♥</span>System Health</button>
+      <button class="nav-item" data-view="users" id="navUsers" type="button"><span class="nav-icon">♟</span>User &amp; Access Management</button>
+      <button class="nav-item" data-view="settings" type="button"><span class="nav-icon">⚙</span>Settings</button>
+    </nav>
+
+    <div class="sidebar-bottom">
+      <div class="scope-card">
+        <span class="status-dot" id="sidebarStatusDot"></span>
+        <div>
+          <strong>Local SQLite Telemetry</strong>
+          <small>Sample &amp; simulator logs only; external feeds disconnected.</small>
+        </div>
+      </div>
+      <button class="nav-item signout" id="signOut" type="button"><span class="nav-icon">↪</span>Sign out</button>
+    </div>
+  </aside>
+
+  <main class="main-content">
+    <header class="topbar">
+      <button class="menu-toggle" id="menuToggle" type="button" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+      <div class="breadcrumb">
+        <span>BlueWatch SOC</span>
+        <span>/</span>
+        <strong id="pageTitle">Overview Dashboard</strong>
+      </div>
+
+      <div class="global-search-wrap" id="globalSearchWrap">
+        <span class="global-search-icon" aria-hidden="true">⌕</span>
+        <input id="globalSearchInput" class="global-search-input" type="search" maxlength="80" placeholder="Search IPs, usernames, alerts, incidents…" autocomplete="off" aria-label="Global SOC search">
+        <span class="global-search-kbd">/</span>
+        <div class="search-popover" id="searchPopover" hidden></div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="system-pill" id="topbarSystemPill" title="Database &amp; API status">
+          <span class="status-dot" id="topbarSystemDot"></span>
+          <span id="topbarSystemText">OPERATIONAL</span>
+        </div>
+
+        <div class="clock-pill" title="Current UTC and local workstation time">
+          <span id="clockUtc">--:--:-- UTC</span>
+          <small id="clockLocal">--</small>
+        </div>
+
+        <div class="notif-wrap" id="notifWrap">
+          <button class="icon-button" id="notifToggle" type="button" aria-label="Notifications" aria-expanded="false">
+            <span aria-hidden="true">🔔</span>
+            <span class="notif-count" id="notifCount" hidden>0</span>
+          </button>
+          <div class="notif-popover" id="notifPopover" hidden>
+            <div class="notif-header">
+              <strong>SOC Notifications</strong>
+              <button class="button button-quiet" id="notifViewAll" type="button">Open Alerts →</button>
+            </div>
+            <div class="notif-list" id="notifList">
+              <div class="empty-cell">Loading notifications…</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="profile-pill" id="profilePill">
+          <span class="user-avatar" id="userInitial">A</span>
+          <div class="profile-meta">
+            <strong id="adminName">Analyst</strong>
+            <span id="adminRole">ADMIN</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="page-wrap">
+      <!-- 1. Overview Dashboard -->
+      <section class="view-section" id="view-dashboard"></section>
+      <!-- 2. Security Events -->
+      <section class="view-section" id="view-events" hidden></section>
+      <!-- 3. Threat Detection -->
+      <section class="view-section" id="view-threats" hidden></section>
+      <!-- 4. Incident Management -->
+      <section class="view-section" id="view-incidents" hidden></section>
+      <!-- 5. Network Monitoring -->
+      <section class="view-section" id="view-network" hidden></section>
+      <!-- 6. IP Intelligence -->
+      <section class="view-section" id="view-intel" hidden></section>
+      <!-- 7. Alerts & Notifications -->
+      <section class="view-section" id="view-alerts" hidden></section>
+      <!-- 8. Reports & Analytics -->
+      <section class="view-section" id="view-reports" hidden></section>
+      <!-- 9. System Health -->
+      <section class="view-section" id="view-system" hidden></section>
+      <!-- 10. User & Access Management -->
+      <section class="view-section" id="view-users" hidden></section>
+      <!-- 11. Settings -->
+      <section class="view-section" id="view-settings" hidden></section>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div id="modalRoot"></div>
+<div id="drawerRoot"></div>
+</body>
+</html>

@@ -1,124 +1,114 @@
-# BlueWatch — Mini SOC Monitoring System
+# BlueWatch — SOC Monitoring System
 
-BlueWatch is a beginner-friendly local demo for learning how a small security operations dashboard can collect and review website login events. It runs with Node.js, Express, SQLite, and a small Python analyzer. It does not need XAMPP, Apache, PHP, MySQL, or a separate database server.
+BlueWatch is a local Security Operations Center (SOC) monitoring platform built with **Node.js**, **Express 5**, **SQLite (`better-sqlite3`)**, **vanilla HTML/CSS/ES Modules**, and a **Python** sliding-window threat analyzer. It provides a dark-theme analyst workstation inspired by enterprise SIEM/SOC consoles without requiring external databases or cloud services.
 
-**Safe demo scope:** the app analyzes only events created in its own local SQLite database. The simulator has no password field and stores no website credentials. Usernames and IP addresses are fictional demo values; sample addresses come from documentation-only IP ranges.
+**Safe telemetry scope:** BlueWatch analyzes authentication events stored in its own local SQLite database (`sample_data` and `demo_simulator`). The simulator never collects passwords, and sample IP addresses come from RFC 5737 documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`). External geolocation and IP reputation feeds are intentionally not connected and are transparently reported as unavailable.
 
-## Features
+## Key Features
 
-- Responsive admin dashboard, weekly activity chart, event counts, and recent alerts.
-- Admin login with salted `scrypt` password hashes, regenerated session ID, HTTP-only and same-site cookie, CSRF tokens, and a basic sign-in throttle.
-- Local login-event simulator that records only demo username, source IP, outcome, timestamp, and source.
-- Searchable, filterable event history with pagination.
-- Python analyzer detects repeated failures grouped by username and source IP within a configurable sliding time window.
-- Low, medium, and high alert severity, with new → reviewing → resolved workflow and resolution notes.
-- Basic date-range reports and CSV export with spreadsheet formula-injection protection.
-- Input validation, prepared SQLite statements, security headers, and loopback-only server binding.
+- **Overview Dashboard**: 10 real-time KPI cards and 6 interactive Canvas 2D charts (Security Events Timeline, Threat Severity Distribution, Attack Type Analytics, Login Activity Monitoring, Top Attacking IP Addresses, and Security Incident Trends), plus a safe login-event simulator.
+- **Security Events Explorer**: Searchable, filterable (outcome, severity, source), sortable, and paginated event log with a forensic Event Investigation drawer, correlated alerts, and one-click incident creation or local IP blocking.
+- **Threat Detection & Analysis**: Integrated Python sliding-window burst detector (`analyzer.py` via `POST /api/threats/scan`), configurable analysis windows (`24h`, `7d`, `30d`), and clear separation between persisted analyzer alerts and SQL preview patterns (brute-force candidates, multi-account same-IP attacks, failure-then-success anomalies, and IP threat scores).
+- **Security Incident Management**: Full incident workflow (`new`, `investigating`, `escalated`, `resolved`, `closed`), severity classification (`critical`, `high`, `medium`, `low`), analyst assignment, mandatory resolution notes on close/resolve, evidence linking (`event_id` / `alert_id`), and chronological investigation notes.
+- **Network Monitoring & IP Intelligence**: Authentication flow visualization (`1h`, `24h`, `7d`), source-to-destination flow view (`127.0.0.1` local service scope), observed IP inventory, RFC/scope classification, and local console IP block/unblock management.
+- **Alerts & Notifications**: Alert triage center with severity-band/status/text filtering, acknowledgement (`reviewing`), resolution notes, alert-to-incident escalation, and a topbar notification center.
+- **Reports & Analytics**: Daily (1d), Weekly (7d), Monthly (30d), and Quarterly (90d) summaries with downloadable **PDF** and spreadsheet-injection-safe **CSV** exports (`/export.pdf` and `/export.csv`).
+- **System Health & Audit Trail**: Live SQLite diagnostics (`quick_check`, WAL journal mode, foreign-key status, DB size), runtime uptime, data-source breakdown, and security `audit_log`.
+- **Role-Based Access Control (RBAC) & Security**:
+  - Salted `scrypt` password hashing, timing-safe comparisons, session regeneration on login, HttpOnly + SameSite=Lax cookies, CSRF token verification, sign-in rate limiting, parameterized SQLite statements, and strict Content Security Policy headers.
+  - Three operator roles: `admin`, `analyst`, and `viewer` (read-only), plus self-service password rotation (`POST /api/auth/password`).
 
 ## Requirements
 
-- Node.js 22 or newer and npm.
-- Python 3.10 or newer. The analyzer uses Python's built-in `sqlite3`; no Python packages or `pip install` are needed.
-- A modern browser.
+- **Node.js 22+** and `npm`
+- **Python 3.10+** (uses only Python's standard library: `sqlite3`, `argparse`, `hashlib`)
+- A modern browser
 
-The server uses Express 5 and `better-sqlite3`. Express 5 supports Node 18+, while this project uses Node 22+ for its current SQLite driver ([Express 5 API](https://expressjs.com/en/api/), [better-sqlite3 package requirements](https://www.npmjs.com/package/better-sqlite3)). The database is a single file at `data/bluewatch.sqlite` by default.
+## Setup & Running (Windows / PowerShell)
 
-## Windows setup
-
-1. Extract the ZIP somewhere easy to find, for example `C:\projects\BlueWatch-Mini-SOC`.
-2. Open PowerShell in that folder. Check `node --version` and `py --version`.
-3. Create your local environment file:
+1. Create your local environment file:
 
    ```powershell
    Copy-Item .env.example .env
    ```
 
-4. Install the Node packages:
+2. Install Node dependencies:
 
    ```powershell
    npm install
    ```
 
-5. Create the SQLite database and fictional sample login events:
+3. Initialize the SQLite database and optional fictional sample login events:
 
    ```powershell
    npm run seed
    ```
 
-6. Create your admin account. Choose a username and a password with at least 12 characters. Password input is masked. This command also replaces the example session secret with a random private secret in `.env`:
+4. Create your first administrator account (12–200 character masked password; also generates a random `SESSION_SECRET` in `.env`):
 
    ```powershell
    npm run setup-admin
    ```
 
-7. Start the local website:
+5. Start the BlueWatch SOC server:
 
    ```powershell
    npm start
    ```
 
-8. Open `http://127.0.0.1:3000/login.html` and sign in with the admin credentials you created.
+6. Open `http://127.0.0.1:3000/login.html` and sign in.
 
-The app binds to `127.0.0.1` by default, so it is available only on your computer. Keep the terminal window open while using the site. Press `Ctrl+C` to stop it.
+To reset an operator password from the CLI:
 
-## Try the demo
+```powershell
+node reset_admin_password.js [username]
+```
 
-1. On the dashboard, create five failed events for the same demo username and IP address. The form never asks for a password.
-2. In a second PowerShell window, run the analyzer from the project folder:
-
-   ```powershell
-   py analyzer.py
-   ```
-
-   It checks the last 24 hours of local events using the saved rule. Sample `alice` events should produce a low alert; the larger `bob` burst should be high severity at the default threshold.
-
-3. Return to BlueWatch and open **Alerts**. Move an alert to **Reviewing**, then resolve it with a short note.
-4. Open **Login events** and search for `alice` or a sample IP. Use the result filter and page controls to explore history.
-5. Open **Reports**, select a time range, and download the event CSV.
-6. Open **Analyzer settings** to change the attempt threshold (3–100) or window (1–120 minutes). Run `py analyzer.py` again to apply the new rule.
-
-To create a quick test burst, choose a distinct demo username, keep the IP at `192.0.2.25`, and add repeated failed attempts. Re-running the analyzer updates the matching incident instead of creating a duplicate for the same burst.
-
-## Project layout
+## Project Layout
 
 ```text
 BlueWatch-Mini-SOC/
 ├── server/
-│   ├── index.js                 Express app, static hosting, headers, sessions
+│   ├── index.js                 Express app, CSP/security headers, sessions, static serving
 │   ├── config.js                Environment configuration
-│   ├── db.js                    SQLite connection and schema initialization
-│   ├── seed.js                  Fictional sample event data
-│   ├── setup_admin.js           Secure first-admin setup
-│   ├── middleware/auth.js       Admin session, CSRF, sign-in throttle
-│   ├── utils/security.js        Salted scrypt helpers
-│   └── routes/                  Auth, events, alerts, reports, settings, dashboard
+│   ├── db.js                    SQLite connection (WAL mode) and schema migrations
+│   ├── seed.js                  Optional sample login events
+│   ├── setup_admin.js           Secure first-admin CLI setup
+│   ├── middleware/auth.js       Session auth, RBAC guards, CSRF, login rate limiter
+│   ├── routes/                  Auth, dashboard, events, threats, incidents, network,
+│   │                            intel, alerts, reports, export, search, system, users, settings, misc
+│   └── utils/                   Security (scrypt), metrics, classification, PDF, audit, text helpers
 ├── public/
-│   ├── index.html
-│   ├── login.html
-│   ├── css/styles.css
-│   └── js/                      App shell, API, store, router, UI, admin view
-├── database/schema.sql          SQLite tables and default analyzer settings
-├── data/                        Local database is created here
-├── analyzer.py                  Python sliding-window alert analyzer
-└── README.md
+│   ├── index.html               Enterprise SOC workstation shell (11 modules)
+│   ├── login.html               Operator authentication view
+│   ├── css/styles.css           Dark SOC theme and responsive layout
+│   └── js/                      API client, store, router, UI helpers, Canvas 2D charts, 11 views
+├── database/schema.sql          SQLite schema and default analyzer settings
+├── data/                        Local SQLite database directory (ignored by Git)
+├── tests/                       Node integration/security tests and Python analyzer unit tests
+├── analyzer.py                  Python sliding-window burst detector
+├── reset_admin_password.js      CLI operator password reset utility
+├── .env.example                 Environment template
+└── package.json                 Scripts and dependencies
 ```
 
-## How it works
+## Verification & Testing
 
-1. The browser sends the simulator form to the Express API. Express validates the demo username, IP address, and outcome, then stores the event using a prepared SQLite statement.
-2. `analyzer.py` reads only recent `failure` rows from that same database. It groups events by username and source IP and finds sliding windows that meet the configured failure count. Both window endpoints are inclusive, so failures exactly `window_minutes` apart can be in the same window.
-3. Each burst of overlapping qualifying windows becomes one alert. Severity is based on the largest failure count in any single window in that burst: low at the configured threshold, medium at twice the threshold, and high at three times the threshold or more. Failures across chained windows do not accumulate for severity.
-4. The dashboard reads statistics and alerts from SQLite. Admin review actions update the alert status and resolution note.
-
-## Useful commands
+Run syntax checks, Node integration/security tests, and Python analyzer unit tests:
 
 ```powershell
 npm run check
 npm test
 py -m unittest discover -s tests -v
+```
+
+You can also run the Python analyzer directly from the CLI:
+
+```powershell
+py analyzer.py
 py analyzer.py --threshold 5 --window-minutes 10
 ```
 
 ## Limitations
 
-BlueWatch is a local teaching demo, not a production SIEM or a real website authentication logger. It has one local admin, a simple in-memory session store, no TLS, no external log ingestion, and no alert delivery integration. Do not expose it to a public network or use it to collect real credentials or production logs. For a deployed service, use a production session store, HTTPS, stronger operational controls, and a privacy review.
+BlueWatch is a local SOC monitoring and learning platform rather than a production network-wide SIEM. Sessions use Express's default in-memory store (ended on server restart), TLS should be terminated by a reverse proxy with `COOKIE_SECURE=true` if deployed beyond loopback, and IP blocking updates only the local BlueWatch console database rather than an OS firewall.
