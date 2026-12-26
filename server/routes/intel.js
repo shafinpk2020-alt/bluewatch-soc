@@ -3,7 +3,7 @@
 const express = require('express');
 const net = require('node:net');
 const db = require('../db');
-const { requireAdmin, checkCsrf, denyViewer } = require('../middleware/auth');
+const { requireAdmin, checkCsrf, requirePermission } = require('../middleware/auth');
 const { addressContext } = require('../utils/classify');
 const { safeText, validNote } = require('../utils/text');
 const { audit } = require('../utils/audit');
@@ -76,7 +76,7 @@ router.get('/:ip', (req, res) => {
   });
 });
 
-router.post('/block', checkCsrf, denyViewer, (req, res) => {
+router.post('/block', checkCsrf, requirePermission('response.block'), (req, res) => {
   const sourceIp = safeText(req.body.source_ip, 45);
   const reason = safeText(req.body.reason, 250);
   if (!net.isIP(sourceIp)) return res.status(422).json({ error: 'Enter a valid IPv4 or IPv6 address.' });
@@ -88,7 +88,7 @@ router.post('/block', checkCsrf, denyViewer, (req, res) => {
   res.json({ ok: true, message: 'IP address blocked in this local console. This does not change a firewall.' });
 });
 
-router.post('/unblock', checkCsrf, denyViewer, (req, res) => {
+router.post('/unblock', checkCsrf, requirePermission('response.block'), (req, res) => {
   const sourceIp = safeText(req.body.source_ip, 45);
   if (!net.isIP(sourceIp)) return res.status(422).json({ error: 'Enter a valid IP address.' });
   const result = db.prepare("UPDATE blocked_ips SET active=0, updated_at=datetime('now') WHERE source_ip=? AND active=1").run(sourceIp);

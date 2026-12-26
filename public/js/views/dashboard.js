@@ -1,293 +1,62 @@
-import { requestJson, postJson } from '../api.js';
-import { canMutate, setPendingTarget } from '../store.js';
-import { esc, dateText, shortHour, sevBadge, statusBadge, originBadge, toast } from '../ui.js';
-import { drawAreaLineChart, drawDonutChart, drawHorizontalBars, drawGroupedBars } from '../charts.js';
-import { refreshTopbarStatus } from '../app.js';
+import { get, postJson } from '../api.js';
+import { can } from '../store.js';
+import { $, html, mount, wire, head, panel, kpi, sev, status, originTag, risk, ago, num, bytes, table, empty, pivot, tag, words, toast, options, PERIODS } from '../ui.js';
+import { lineChart, columnChart, barList, worldMap, legend, countryName } from '../charts.js';
+import { origin, alertLink, eventRows, EVENT_HEADERS, showEvent } from './shared.js';
+import { navigate } from '../router.js';
 
-export async function loadDashboard() {
-  const root = document.getElementById('view-dashboard');
-  if (!root) return;
+let hours = 24;
+const firstRun = (scope) => empty(scope ? `No ${scope} data yet` : 'No events yet', 'BlueWatch shows what your log sources send. Upload a log file, install the agent, or load the demonstration dataset, which is always marked as simulated.',
+  html`<div class="actions">${can('log.ingest') && html`<a class="btn btn-primary" href="#/admin/sources">Add a log source</a>`}${can('demo.manage') && html`<button class="btn" type="button" data-act="demo">Load demonstration data</button>`}</div>`);
 
-  if (!root.dataset.rendered) {
-    root.innerHTML = `
-      <div class="page-heading">
-        <div>
-          <p class="eyebrow">SECURITY OPERATIONS CENTER · REAL-TIME TELEMETRY</p>
-          <h1>Overview Dashboard</h1>
-          <p class="muted">Unified posture across local authentication events, Python analyzer detections, incidents, and IP controls.</p>
-        </div>
-        <div class="heading-actions">
-          <span class="badge origin-local_sqlite">Source: Local SQLite</span>
-          ${canMutate() ? '<button class="button button-primary" id="dashRunScanBtn" type="button">⌖ Run Detection Scan</button>' : '<span class="badge sev-info">Read-Only Role</span>'}
-        </div>
-      </div>
-
-      <div id="dashNotice" class="notice notice-info mb-16">
-        Loading SOC telemetry from SQLite…
-      </div>
-
-      <div class="kpi-grid" id="dashKpiGrid">
-        ${Array.from({ length: 10 }, () => '<article class="kpi-card"><span class="kpi-top">Loading…</span><strong class="kpi-value">—</strong><span class="kpi-sub">…</span></article>').join('')}
-      </div>
-
-      <div class="charts-grid-3">
-        <article class="panel">
-          <div class="panel-heading">
-            <div><h2>Security Events Timeline</h2><p class="muted">Last 24 hours (UTC hourly buckets)</p></div>
-            <div class="chart-legend"><span class="legend-item"><i class="legend-dot" data-c="#ef4444"></i>Failed</span><span class="legend-item"><i class="legend-dot" data-c="#10b981"></i>Success</span></div>
-          </div>
-          <div class="chart-wrap"><canvas id="chartEventsTimeline"></canvas></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-heading">
-            <div><h2>Threat Severity Distribution</h2><p class="muted">Stored analyzer alerts by display band</p></div>
-          </div>
-          <div class="chart-wrap"><canvas id="chartSeverityDist"></canvas></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-heading">
-            <div><h2>Attack Type Analytics</h2><p class="muted">24h authentication &amp; detection breakdown</p></div>
-          </div>
-          <div class="chart-wrap"><canvas id="chartAttackTypes"></canvas></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-heading">
-            <div><h2>Login Activity Monitoring</h2><p class="muted">7-day daily failures vs successes (UTC)</p></div>
-            <div class="chart-legend"><span class="legend-item"><i class="legend-dot" data-c="#ef4444"></i>Failed</span><span class="legend-item"><i class="legend-dot" data-c="#22d3ee"></i>Success</span></div>
-          </div>
-          <div class="chart-wrap"><canvas id="chartLoginDaily"></canvas></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-heading">
-            <div><h2>Top Attacking IP Addresses</h2><p class="muted" id="topIpsSubtitle">Failed attempts (last 24h / 30d)</p></div>
-          </div>
-          <div class="chart-wrap"><canvas id="chartTopIps"></canvas></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-heading">
-            <div><h2>Security Incident Trends</h2><p class="muted">Incidents opened per day (7 days UTC)</p></div>
-          </div>
-          <div class="chart-wrap"><canvas id="chartIncidentTrends"></canvas></div>
-        </article>
-      </div>
-
-      <div class="dashboard-split">
-        <article class="panel table-panel">
-          <div class="panel-heading">
-            <div><h2>Recent Security Alerts</h2><p class="muted">Latest detections generated by <code>analyzer.py</code></p></div>
-            <button class="button button-quiet" id="dashOpenAlerts" type="button">View all alerts →</button>
-          </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr><th>Severity</th><th>Target Account</th><th>Source IP</th><th>Failures</th><th>Last Seen (UTC)</th><th>Status</th></tr>
-              </thead>
-              <tbody id="dashRecentAlerts"><tr><td colspan="6" class="empty-cell">Loading alerts…</td></tr></tbody>
-            </table>
-          </div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-heading">
-            <div><h2>Event Simulator (Safe Demo)</h2><p class="muted">Generate local authentication telemetry without credentials.</p></div>
-            <span class="badge origin-demo_simulator">Simulator</span>
-          </div>
-          <form id="dashSimulateForm" class="stack-form">
-            <div>
-              <label for="simUsername">Demo username</label>
-              <input id="simUsername" name="username" maxlength="64" placeholder="e.g. svc-portal or alice" autocomplete="off" required ${canMutate() ? '' : 'disabled'}>
-            </div>
-            <div class="two-fields">
-              <div>
-                <label for="simIp">Source IP (RFC 5737 / IPv4 / IPv6)</label>
-                <input id="simIp" name="source_ip" value="192.0.2.25" maxlength="45" required ${canMutate() ? '' : 'disabled'}>
-              </div>
-              <div>
-                <label for="simOutcome">Authentication outcome</label>
-                <select id="simOutcome" name="outcome" ${canMutate() ? '' : 'disabled'}>
-                  <option value="failure">Failed login</option>
-                  <option value="success">Successful login</option>
-                </select>
-              </div>
-            </div>
-            <p class="form-hint">Events are tagged <span class="mono">demo_simulator</span> in SQLite. No password field exists.</p>
-            <button class="button button-primary button-wide" type="submit" ${canMutate() ? '' : 'disabled'}>Record Demo Event</button>
-          </form>
-        </article>
-      </div>`;
-
-    root.querySelectorAll('.legend-dot[data-c]').forEach((el) => {
-      el.style.background = el.dataset.c;
-    });
-
-    document.getElementById('dashOpenAlerts')?.addEventListener('click', () => { location.hash = '#/alerts'; });
-
-    document.getElementById('dashRunScanBtn')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = 'Scanning…';
-      try {
-        const res = await postJson('/api/threats/scan', {});
-        toast(res.message || 'Detection scan complete.');
-        await Promise.all([loadDashboard(), refreshTopbarStatus()]);
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '⌖ Run Detection Scan';
-      }
-    });
-
-    document.getElementById('dashSimulateForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const form = e.currentTarget;
-      const btn = form.querySelector('button[type="submit"]');
-      btn.disabled = true;
-      try {
-        const fd = new FormData(form);
-        const res = await postJson('/api/events', {
-          username: fd.get('username'),
-          source_ip: fd.get('source_ip'),
-          outcome: fd.get('outcome')
-        });
-        form.reset();
-        document.getElementById('simIp').value = '192.0.2.25';
-        toast(res.message || 'Demo event recorded.');
-        await Promise.all([loadDashboard(), refreshTopbarStatus()]);
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    document.getElementById('dashRecentAlerts')?.addEventListener('click', (e) => {
-      const row = e.target.closest('tr[data-alert-id]');
-      if (!row) return;
-      setPendingTarget('alertId', Number(row.dataset.alertId));
-      location.hash = '#/alerts';
-    });
-
-    root.dataset.rendered = '1';
+export default async function dashboard(root) {
+  wire(root, {
+    hours: (el) => { hours = Number(el.value); return draw(); },
+    event: (el) => showEvent(el.dataset.id),
+    demo: async () => { toast((await postJson('/api/soc/admin/demo', { action: 'load' })).message); navigate('#/dashboard'); }
+  });
+  async function draw() {
+    const [d, health] = await Promise.all([get('/api/soc/summary', { hours, origin: origin() }), get('/api/health').catch(() => ({ status: 'degraded' }))]);
+    const { events: e, alerts: a, incidents: i, endpoints: p, geography: g } = d;
+    const top = head('SOC Command Center', html`Last event ${ago(e.last_event)}, last received ${ago(e.last_ingest)}. Times are UTC.`, html`<select data-change="hours" aria-label="Period">${options(PERIODS, hours)}</select>`);
+    if (!e.all_time) { mount(root, [top, html`<section class="panel">${firstRun(origin())}</section>`]); return; }
+    const hidden = PERIODS.find(([v]) => Number(v) === hours)[1].toLowerCase();
+    mount(root, [top,
+      html`<div class="kpis">
+        ${kpi('Open alerts', num(a.open), `${num(a.severity.critical)} critical, ${num(a.severity.high)} high`, { href: '#/alerts', tone: a.severity.critical ? 'is-bad' : '' })}
+        ${kpi('Active incidents', num(i.active), `${num(i.p1)} at priority 1`, { href: '#/incidents' })}
+        ${kpi('Open investigations', num(i.investigating), 'Investigation to remediation', { href: '#/incidents' })}
+        ${kpi('New detections', num(a.detected), hidden, { href: '#/alerts?sort=time' })}
+        ${kpi('Security events', num(e.total), `${num(e.collected)} collected, ${num(e.simulated)} simulated`, { href: `#/events?hours=${hours}` })}
+        ${kpi('Failed sign-ins', num(e.failed_auth), hidden, { href: `#/events?q=${encodeURIComponent('category:authentication outcome:failure')}&hours=${hours}` })}
+        ${kpi('Network connections', num(e.network), `${num(e.network_denied)} denied, ${bytes(e.bytes_out)} sent`, { href: '#/network' })}
+        ${kpi('Endpoints online', p.online + p.offline ? `${p.online} of ${p.online + p.offline}` : 'No agents', `${num(p.no_agent)} seen only in logs`, { href: '#/endpoints', tone: p.online + p.offline ? '' : 'is-text' })}</div>`,
+      html`<div class="grid-main even">
+        ${panel('Events over time', html`<div class="chart" id="timeline"></div><h3>Alerts by time of last activity</h3><div class="chart" id="alertBars"></div>`, { note: d.timeline.unit === 'day' ? 'Per day' : 'Per hour', actions: html`<div class="legend" id="timelineLegend"></div>` })}
+        ${panel('Open alerts by severity', html`<div id="severity"></div>`, { note: 'All open alerts, any age' })}</div>`,
+      html`<div class="grid-main">
+        ${panel('Latest alerts', table(['Severity', 'Alert', 'Target', 'Risk', 'Detected', 'Origin'], d.recent_alerts.map((x) => [sev(x.severity), alertLink(x), html`<span class="nowrap">${x.target_asset || '—'}</span><small class="mono nowrap">${x.src_ip}</small>`, risk(x.risk_score), html`<span class="nowrap">${ago(x.detected_at)}</span>`, originTag(x.data_origin)]), empty('No open alerts', 'Detection rules run on every event that arrives.')), { flush: true, note: 'Heuristic detections. Each one needs an analyst to confirm it.', actions: html`<a class="btn btn-sm" href="#/alerts">All alerts</a>` })}
+        ${panel('Suspicious addresses', d.suspicious_ips.length ? html`<ul class="rows">${d.suspicious_ips.map((s) => html`<li><span>${pivot('ip', s.src_ip)}<small>${s.country ? `${countryName(s.country)}, ` : ''}${num(s.failures)} of ${num(s.events)} events failed or denied</small></span><span class="actions">${s.is_ioc ? tag('IOC', 'tone-bad') : ''}<a class="nowrap" href="#/alerts?q=${encodeURIComponent(s.src_ip)}">${s.open_alerts} alert${s.open_alerts === 1 ? '' : 's'}</a></span></li>`)}</ul>` : empty('None in this period'), { note: 'Sources with an open alert or a matching indicator' })}</div>`,
+      html`<div class="grid-main even">
+        ${panel('Where activity comes from', html`<div class="map" id="map"></div>${g.located ? '' : html`<p class="muted">No event in this period has a country. ${g.geoip.configured ? '' : 'Set GEOIP_CSV or use reputation lookups to locate public addresses.'}</p>`}`, { note: g.countries.some((c) => c.simulated) ? 'Circle size shows events. Countries for simulated addresses are invented for the demonstration.' : 'Circle size shows events' })}
+        ${panel('Top countries', html`<div id="countries"></div>`, {})}</div>`,
+      html`<div class="grid-3 even">
+        ${panel('Detections by rule', html`<div id="rules"></div>`, { note: `Alerts raised, ${hidden}`, actions: html`<a class="btn btn-sm" href="#/threats">Rules</a>` })}
+        ${panel('Events by category', html`<div id="categories"></div>`, { note: words(hidden) })}
+        ${panel('System health', html`<ul class="rows"><li><span>API and database</span>${health.status === 'ok' ? tag('Operational', 'tone-good') : tag('Degraded', 'tone-bad')}</li><li><span>Last event received</span><span>${ago(e.last_ingest)}</span></li><li><span>Stored events</span><span>${num(e.all_time)}</span></li><li><span>Endpoints online</span><span>${p.online}</span></li><li><span>Endpoints offline</span><span>${p.offline}</span></li><li><span>Endpoints at high risk</span><span>${p.at_risk}</span></li></ul>`, { actions: html`<a class="btn btn-sm" href="#/admin/health">Details</a>` })}</div>`,
+      panel('Live event feed', table(EVENT_HEADERS, eventRows(d.recent_events), 'No events.'), { flush: true, note: 'Newest received first', actions: html`<a class="btn btn-sm" href="#/events">All events</a>` })
+    ]);
+    const label = (b) => (d.timeline.unit === 'day' ? b.slice(5) : `${b.slice(11)}:00`), pts = d.timeline.points, labels = pts.map((x) => label(x.bucket)), titles = pts.map((x) => `${x.bucket}${d.timeline.unit === 'day' ? '' : ':00'} UTC`);
+    const series = [{ label: 'All events', cls: 'c1', values: pts.map((x) => x.total) }, { label: 'Failed or denied', cls: 'c2', values: pts.map((x) => x.failures) }];
+    legend($(root, '#timelineLegend'), series);
+    lineChart($(root, '#timeline'), { labels, titles, series });
+    columnChart($(root, '#alertBars'), { labels, titles, values: pts.map((x) => x.alerts), label: 'Alerts', cls: 'c3' });
+    barList($(root, '#severity'), ['critical', 'high', 'medium', 'low'].map((s) => ({ label: words(s), value: a.severity[s], sev: s, href: `#/alerts?severity=${s}` })));
+    barList($(root, '#countries'), g.countries.slice(0, 7).map((c) => ({ label: countryName(c.country), value: c.events, href: `#/events?q=country:${c.country}&hours=${hours}` })), 'No located events.');
+    barList($(root, '#rules'), d.top_rules.slice(0, 6).map((r) => ({ label: r.name, value: r.alerts, href: `#/alerts?rule=${r.rule_id}` })), 'No detections in this period.');
+    barList($(root, '#categories'), d.categories.map((c) => ({ label: words(c.category), value: c.events, href: `#/events?q=category:${c.category}&hours=${hours}` })));
+    worldMap($(root, '#map'), g.countries);
   }
-
-  try {
-    const data = await requestJson('/api/dashboard');
-    const soc = data.soc || {};
-    const bands = soc.bands || { critical: 0, high: 0, medium: 0, low: 0 };
-
-    const originsText = (soc.origins || []).map((o) => `${o.source}: ${o.total}`).join(' · ') || 'No events yet';
-    const lastRun = soc.rules?.last_analyzer_run_utc ? `${dateText(soc.rules.last_analyzer_run_utc, true)} UTC` : 'Not run yet';
-    const noticeEl = document.getElementById('dashNotice');
-    if (noticeEl) {
-      noticeEl.innerHTML = `<strong>Telemetry Origin: Local SQLite (${esc(originsText)})</strong> — Rule: <span class="mono">${Number(soc.rules?.threshold || 5)} failures / ${Number(soc.rules?.window_minutes || 10)} min</span> · Last analyzer run: <span class="mono">${esc(lastRun)}</span>`;
-    }
-
-    const kpis = [
-      { label: 'Total Security Events', value: soc.events_total ?? 0, sub: `${soc.events_24h ?? 0} in last 24h`, accent: 'accent-cyan' },
-      { label: 'Critical Alerts', value: bands.critical, sub: `≥${soc.rules?.critical_failures || 15} failures/window`, accent: 'accent-red' },
-      { label: 'High / Med / Low', value: `${bands.high}/${bands.medium}/${bands.low}`, sub: `${soc.alerts_total ?? 0} stored alerts`, accent: 'accent-orange' },
-      { label: 'Active Threats', value: soc.active_threats ?? 0, sub: 'Unresolved alerts', accent: 'accent-red' },
-      { label: 'Failed Logins (24h)', value: soc.failed_24h ?? 0, sub: 'Auth failures', accent: 'accent-amber' },
-      { label: 'Successful Logins (24h)', value: soc.successful_24h ?? 0, sub: 'Auth successes', accent: 'accent-green' },
-      { label: 'Suspicious IPs (24h)', value: soc.suspicious_ips ?? 0, sub: 'Threshold breach or open alert', accent: 'accent-orange' },
-      { label: 'Blocked IPs', value: soc.blocked_ips ?? 0, sub: 'Active local blocks', accent: 'accent-blue' },
-      { label: 'Security Incidents', value: soc.open_incidents ?? 0, sub: `${soc.incidents_total ?? 0} total cases`, accent: 'accent-blue' },
-      { label: 'System Health', value: String(soc.health || 'operational').toUpperCase(), sub: soc.last_event_utc ? `Last event ${dateText(soc.last_event_utc)}` : 'No events recorded', accent: 'accent-green' }
-    ];
-
-    const kpiGrid = document.getElementById('dashKpiGrid');
-    if (kpiGrid) {
-      kpiGrid.innerHTML = kpis.map((k) => `
-        <article class="kpi-card ${k.accent}">
-          <div class="kpi-top"><span>${esc(k.label)}</span></div>
-          <strong class="kpi-value">${esc(k.value)}</strong>
-          <span class="kpi-sub">${esc(k.sub)}</span>
-        </article>`).join('');
-    }
-
-    // 1. Security Events Timeline (24h)
-    const hourly = soc.hourly || [];
-    drawAreaLineChart('chartEventsTimeline', {
-      labels: hourly.map((h) => shortHour(h.hour)),
-      series: [
-        { label: 'Failed', color: '#ef4444', fill: 'rgba(239, 68, 68, 0.22)', values: hourly.map((h) => h.failures) },
-        { label: 'Success', color: '#10b981', fill: 'rgba(16, 185, 129, 0.14)', values: hourly.map((h) => h.successes) }
-      ]
-    });
-
-    // 2. Threat Severity Distribution
-    drawDonutChart('chartSeverityDist', {
-      centerLabel: 'ALERTS',
-      segments: [
-        { label: 'Critical', value: bands.critical, color: '#ef4444' },
-        { label: 'High', value: bands.high, color: '#f97316' },
-        { label: 'Medium', value: bands.medium, color: '#f59e0b' },
-        { label: 'Low', value: bands.low, color: '#38bdf8' }
-      ]
-    });
-
-    // 3. Attack Type Analytics
-    const attacks = soc.attack_types || [];
-    const atkColors = { failed_authentication: '#ef4444', successful_authentication: '#10b981', repeated_failure_detection: '#f97316' };
-    drawHorizontalBars('chartAttackTypes', {
-      items: attacks.map((a) => ({ label: a.label, value: a.count, color: atkColors[a.key] || '#22d3ee' })),
-      emptyText: 'No 24h authentication events.'
-    });
-
-    // 4. Login Activity Monitoring (7 days)
-    const loginDaily = soc.login_daily || [];
-    drawGroupedBars('chartLoginDaily', {
-      labels: loginDaily.map((d) => String(d.day).slice(5)),
-      groups: [
-        { label: 'Failed', color: '#ef4444', values: loginDaily.map((d) => d.failures) },
-        { label: 'Success', color: '#22d3ee', values: loginDaily.map((d) => d.successes) }
-      ]
-    });
-
-    // 5. Top Attacking IP Addresses (24h, fallback label to 30d if 24h is empty)
-    const has24hIps = (soc.top_ips || []).length > 0;
-    const ipList = has24hIps ? soc.top_ips : (soc.top_ips_30d || []);
-    const ipSub = document.getElementById('topIpsSubtitle');
-    if (ipSub) ipSub.textContent = has24hIps ? 'Failed attempts in last 24h' : 'No 24h failures · showing last 30 days';
-    drawHorizontalBars('chartTopIps', {
-      items: ipList.map((r) => ({ label: r.source_ip, value: r.failures, color: '#f97316', detail: `${r.accounts} accounts` })),
-      emptyText: 'No failed logins recorded in last 30 days.'
-    });
-
-    // 6. Security Incident Trends (7 days)
-    const incDaily = soc.incident_daily || [];
-    drawAreaLineChart('chartIncidentTrends', {
-      labels: incDaily.map((d) => String(d.day).slice(5)),
-      series: [
-        { label: 'Incidents', color: '#3b82f6', fill: 'rgba(59, 130, 246, 0.24)', values: incDaily.map((d) => d.total) }
-      ]
-    });
-
-    // Recent Alerts table
-    const recent = data.recent_alerts || [];
-    const tbody = document.getElementById('dashRecentAlerts');
-    if (tbody) {
-      if (!recent.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No stored alerts yet. Simulate 5+ failed logins for the same user &amp; IP, then run Detection Scan.</td></tr>';
-      } else {
-        tbody.innerHTML = recent.map((a) => `
-          <tr data-alert-id="${Number(a.alert_id)}" class="clickable-row">
-            <td>${sevBadge(a.display_band)}</td>
-            <td><span class="mono text-strong">${esc(a.username)}</span><br><span class="text-muted">Repeated failed logins</span></td>
-            <td class="mono">${esc(a.source_ip)}</td>
-            <td class="mono text-strong">${esc(a.failure_count)}</td>
-            <td>${dateText(a.last_seen_utc)}</td>
-            <td>${statusBadge(a.status)}</td>
-          </tr>`).join('');
-      }
-    }
-  } catch (err) {
-    toast(err.message, true);
-  }
+  await draw();
+  return draw;
 }

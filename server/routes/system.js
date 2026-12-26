@@ -38,7 +38,7 @@ router.get('/', (_req, res) => {
       foreign_keys: db.pragma('foreign_keys', { simple: true })
     },
     process: { node: process.version, uptime_seconds: Math.round(process.uptime()), host: config.host, port: config.port },
-    session_store: 'memory',
+    session_store: 'sqlite',
     analyzer: getRule(),
     counts,
     sources,
@@ -46,7 +46,7 @@ router.get('/', (_req, res) => {
     activity,
     notes: [
       'Health values are read from this Node process and the local SQLite file.',
-      'Sessions are kept in memory and end when the server stops.',
+      'Sessions are stored in SQLite with hashed identifiers and expire two hours after sign-in.',
       'The server listens on the configured loopback address unless HOST is changed.'
     ]
   });

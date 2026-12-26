@@ -1,233 +1,42 @@
-import { requestJson, postJson } from '../api.js';
-import { canMutate, consumePendingTarget } from '../store.js';
-import { esc, dateText, sevBadge, statusBadge, outcomeBadge, toast, openModal, openDrawer } from '../ui.js';
-import { refreshTopbarStatus } from '../app.js';
+import { get, postJson, patchJson } from '../api.js';
+import { can } from '../store.js';
+import { $, html, mount, wire, head, panel, table, tabs, select, field, area, openModal, toast, words, empty, sev, status, tag, when, ago, num, originTag, pivot, kv, SEV, notice } from '../ui.js';
 
-export async function loadIntel() {
-  const root = document.getElementById('view-intel');
-  if (!root) return;
+const VERDICT = { known_ioc: ['Known indicator', 'tone-bad'], malicious: ['Malicious', 'tone-bad'], suspicious: ['Suspicious', 'tone-warn'], no_known_threat: ['No known threat', 'tone-good'], unknown: ['No verdict', ''], ioc_match: ['Known indicator', 'tone-bad'], no_ioc: ['Not on the list', ''], error: ['Lookup failed', 'tone-warn'] };
+const verdict = (v) => tag(...(VERDICT[v] || [words(v), '']));
+const TAB = { lookup: '#/intel', indicators: '#/intel/indicators', feeds: '#/intel/feeds', blocks: '#/intel/blocks', history: '#/intel/history' };
 
-  if (!root.dataset.rendered) {
-    root.innerHTML = `
-      <div class="page-heading">
-        <div>
-          <p class="eyebrow">IP REPUTATION, CONTEXT &amp; BLOCKLIST</p>
-          <h1>IP Intelligence</h1>
-          <p class="muted">Inspect observed source IPs, local blocklist entries, and RFC/network scope classification.</p>
-        </div>
-        <div class="heading-actions">
-          ${canMutate() ? '<button class="button button-danger" id="intelBlockBtn" type="button">◎ Block IP Address</button>' : ''}
-        </div>
-      </div>
-
-      <div id="intelNotice" class="notice notice-warn mb-16">
-        <strong>External Feed Status: Unavailable.</strong> No external geolocation or IP reputation provider is connected. Range classification below is computed deterministically (e.g., RFC 5737 documentation, loopback, RFC 1918 private).
-      </div>
-
-      <div class="kpi-grid-4" id="intelKpis"></div>
-
-      <article class="panel table-panel mb-16">
-        <div class="panel-heading">
-          <div><h2>Observed Source IP Inventory</h2><p class="muted">All IP addresses recorded in local SQLite telemetry</p></div>
-          <div class="search-box"><span aria-hidden="true">⌕</span><input id="intelSearch" type="search" placeholder="Filter by IP address…"></div>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr><th>Source IP</th><th>Failures</th><th>Successes</th><th>Accounts</th><th>Open Alerts</th><th>Local Block</th><th>Geo / Range Context</th><th>Actions</th></tr>
-            </thead>
-            <tbody id="intelIpRows"><tr><td colspan="8" class="empty-cell">Loading IP intelligence…</td></tr></tbody>
-          </table>
-        </div>
-      </article>
-
-      <article class="panel table-panel">
-        <div class="panel-heading">
-          <div><h2>Blocked IP Management</h2><p class="muted">Local console blocklist (stored in SQLite; does not modify OS firewall rules)</p></div>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr><th>IP Address</th><th>Status</th><th>Reason</th><th>Blocked By</th><th>Updated (UTC)</th><th>Action</th></tr>
-            </thead>
-            <tbody id="intelBlockRows"><tr><td colspan="6" class="empty-cell">Loading blocklist…</td></tr></tbody>
-          </table>
-        </div>
-      </article>`;
-
-    document.getElementById('intelSearch')?.addEventListener('input', () => renderIpRows());
-    document.getElementById('intelBlockBtn')?.addEventListener('click', () => openBlockModal(''));
-
-    document.getElementById('intelIpRows')?.addEventListener('click', (e) => {
-      const inv = e.target.closest('[data-intel-inspect]');
-      const blk = e.target.closest('[data-intel-block]');
-      const unblk = e.target.closest('[data-intel-unblock]');
-      if (inv) inspectIp(inv.dataset.intelInspect);
-      else if (blk) openBlockModal(blk.dataset.intelBlock);
-      else if (unblk) unblockIp(unblk.dataset.intelUnblock);
-    });
-
-    document.getElementById('intelBlockRows')?.addEventListener('click', (e) => {
-      const unblk = e.target.closest('[data-intel-unblock]');
-      const blk = e.target.closest('[data-intel-block]');
-      if (unblk) unblockIp(unblk.dataset.intelUnblock);
-      else if (blk) openBlockModal(blk.dataset.intelBlock);
-    });
-
-    root.dataset.rendered = '1';
+export default async function intel(root, { id, params }) {
+  const tab = Object.hasOwn(TAB, id || '') ? id : 'lookup';
+  let q = params.q || '';
+  const top = (d) => [head('Threat Intelligence', 'Check indicators, keep your own list, and match both against stored events.', can('ioc.manage') && html`<button class="btn btn-primary" type="button" data-act="add">Add indicators</button>`), tabs([[TAB.lookup, 'Lookup'], [TAB.indicators, 'Indicators', d.total], [TAB.feeds, 'Feeds'], [TAB.blocks, 'Blocked addresses'], [TAB.history, 'Lookup history']], TAB[tab])];
+  const providers = (d) => html`<ul class="rows">${d.providers.map((p) => html`<li><span>${p.name}<small>${p.types.map((t) => (t === 'ip' ? 'addresses' : t === 'hash' ? 'hashes' : `${t}s`)).join(', ')}</small></span>${p.configured ? tag('Key set', 'tone-good') : tag('Not configured')}</li>`)}<li><span>Local indicators and history<small>Always checked</small></span>${tag('Ready', 'tone-good')}</li></ul>`;
+  async function draw() {
+    const d = await get('/api/soc/intel', { q });
+    const views = {
+      lookup: () => html`<div class="grid-main"><div class="stack">${panel('Look up an indicator', can('intel.lookup') ? html`<form class="actions" data-form="lookup"><label class="field grow"><span class="sr-only">Indicator</span><input class="query" name="value" required maxlength="2000" size="42" placeholder="Address, domain, URL or file hash" value="${params.value || ''}"></label><button class="btn btn-primary" type="submit">Look up</button></form>` : html`<p class="muted">Your role can read intelligence but not run lookups.</p>`, { note: 'Internal and documentation addresses are never sent to a provider' })}<div id="answer"></div></div>${panel('Providers', html`<div class="stack">${providers(d)}<p class="muted">Keys are read from the server's .env file and never reach the browser.</p></div>`)}</div>`,
+      indicators: () => html`<section class="panel"><form class="filters" data-form="find"><label class="field grow"><span>Search value, type or source</span><input name="q" value="${q}" maxlength="200"></label><button class="btn btn-primary" type="submit">Search</button></form>${table(['Indicator', 'Threat', 'Severity', '#Confidence', 'Source', '#Seen in events', 'Expires', 'Origin', 'State', ''], d.iocs.map((i) => [html`${{ ip: pivot('ip', i.value), domain: pivot('domain', i.value), hash: pivot('file_hash', i.value) }[i.type] || html`<span class="mono">${i.value}</span>`}<small>${words(i.type)}${i.description ? `: ${i.description}` : ''}</small>`, words(i.threat_type), sev(i.severity), `${i.confidence}%`, i.source, num(i.sightings), i.expires_at ? when(i.expires_at) : 'Never', originTag(i.data_origin), i.expired ? tag('Expired') : i.active ? tag('Active', 'tone-good') : tag('Off'), can('ioc.manage') && html`<button class="btn btn-sm" type="button" data-act="toggle" data-id="${i.ioc_id}" data-on="${i.active ? 0 : 1}">${i.active ? 'Turn off' : 'Turn on'}</button>`]), empty('No indicators', 'Add your own or sync a feed. Matches raise alerts from new and recent events.'))}${d.total > d.iocs.length && html`<div class="pager"><span class="muted">${d.iocs.length} of ${num(d.total)} shown. Search to narrow the list.</span></div>`}</section>`,
+      feeds: () => panel('Feeds', table(['Feed', 'Last sync', '#Indicators', 'Status', ''], d.feeds.map((f) => [html`<strong>${f.name}</strong><small>${f.description} Downloads from ${f.host}.</small>`, ago(f.last_sync_at), f.last_count === null ? '—' : num(f.last_count), !f.configured ? tag('Needs OTX_API_KEY') : f.last_status === 'ok' ? tag('Synced', 'tone-good') : f.last_status ? html`${tag('Failed', 'tone-bad')}<small>${f.last_status}</small>` : tag('Never synced'), can('feed.sync') && f.configured && html`<button class="btn btn-sm" type="button" data-act="sync" data-id="${f.feed_id}">Sync now</button>`])), { flush: true, note: 'A sync runs only when you start it, and downloads a public list. Nothing about your network is sent.' }),
+      blocks: async () => { const b = (await get('/api/intel')).blocks; return panel('Blocked addresses', table(['Address', 'Reason', 'By', 'Updated (UTC)', 'State', ''], b.map((x) => [pivot('ip', x.source_ip), x.reason, x.blocked_by || 'System', when(x.updated_at), x.active ? tag('Blocked', 'tone-bad') : tag('Lifted'), x.active && can('response.block') && html`<button class="btn btn-sm" type="button" data-act="unblock" data-ip="${x.source_ip}">Lift block</button>`]), empty('No blocked addresses')), { flush: true, note: 'A list kept in BlueWatch. No firewall is connected, so traffic is not stopped.', actions: can('response.block') && html`<button class="btn btn-sm" type="button" data-act="block">Block address</button>` }); },
+      history: () => panel('Lookup history', table(['Checked (UTC)', 'Indicator', 'Provider', 'Verdict', '#Score', 'By'], d.history.map((h) => [when(h.created_at), html`<span class="mono">${h.value}</span><small>${words(h.type)}</small>`, h.provider === 'local' ? 'Local' : d.providers.find((p) => p.id === h.provider)?.name || h.provider, verdict(h.verdict), h.score ?? '—', h.username || 'Automation']), empty('No lookups yet')), { flush: true })
+    };
+    mount(root, [...top(d), await views[tab]()]);
   }
-
-  await fetchIntel();
-
-  const pendingIp = consumePendingTarget('ip');
-  if (pendingIp) inspectIp(pendingIp);
-}
-
-let cachedAddresses = [];
-
-async function fetchIntel() {
-  try {
-    const data = await requestJson('/api/intel');
-    cachedAddresses = data.addresses || [];
-    const blocks = data.blocks || [];
-    const activeBlocks = blocks.filter((b) => Number(b.active) === 1);
-    const suspiciousCount = cachedAddresses.filter((a) => a.failures >= 5 || a.open_alerts > 0).length;
-
-    const kpis = document.getElementById('intelKpis');
-    if (kpis) {
-      kpis.innerHTML = `
-        <article class="kpi-card accent-cyan"><div class="kpi-top"><span>Observed IPs</span></div><strong class="kpi-value">${cachedAddresses.length}</strong><span class="kpi-sub">Distinct sources</span></article>
-        <article class="kpi-card accent-orange"><div class="kpi-top"><span>Suspicious IPs</span></div><strong class="kpi-value">${suspiciousCount}</strong><span class="kpi-sub">≥5 failures or open alert</span></article>
-        <article class="kpi-card accent-red"><div class="kpi-top"><span>Active Blocks</span></div><strong class="kpi-value">${activeBlocks.length}</strong><span class="kpi-sub">Console blocklist</span></article>
-        <article class="kpi-card accent-amber"><div class="kpi-top"><span>External Reputation</span></div><strong class="kpi-value">OFFLINE</strong><span class="kpi-sub">No external feed connected</span></article>`;
-    }
-
-    renderIpRows();
-
-    const blockBody = document.getElementById('intelBlockRows');
-    if (blockBody) {
-      if (!blocks.length) {
-        blockBody.innerHTML = '<tr><td colspan="6" class="empty-cell">No blocked IP records yet.</td></tr>';
-      } else {
-        blockBody.innerHTML = blocks.map((b) => `
-          <tr>
-            <td class="mono text-strong">${esc(b.source_ip)}</td>
-            <td>${Number(b.active) === 1 ? '<span class="badge sev-critical">Active Block</span>' : '<span class="badge sev-info">Lifted</span>'}</td>
-            <td>${esc(b.reason)}</td>
-            <td>${esc(b.blocked_by || 'System')}</td>
-            <td class="mono">${dateText(b.updated_at, true)}</td>
-            <td>
-              ${canMutate() ? (Number(b.active) === 1
-                ? `<button class="button button-small button-secondary" data-intel-unblock="${esc(b.source_ip)}" type="button">Unblock</button>`
-                : `<button class="button button-small button-danger" data-intel-block="${esc(b.source_ip)}" type="button">Re-block</button>`) : '<span class="muted">Read-only</span>'}
-            </td>
-          </tr>`).join('');
-      }
-    }
-  } catch (err) {
-    toast(err.message, true);
+  async function look(value, refresh = false) {
+    const r = await postJson('/api/soc/intel/lookup', { value, refresh }), l = r.local;
+    mount($(root, '#answer'), html`<div class="stack">${panel(html`<span class="mono">${r.value}</span>`, html`<div class="stack">${kv([['Overall', verdict(r.overall)], ['Type', words(r.type)], ['Events', num(l.events)], ['Failed or denied', num(l.failures)], ['Hosts', num(l.hosts)], ['Users', num(l.users)], ['First seen (UTC)', when(l.first_seen)], ['Last seen (UTC)', when(l.last_seen)]])}${l.ioc && notice(html`On the indicator list: ${words(l.ioc.threat_type)}, source ${l.ioc.source}, confidence ${l.ioc.confidence}%${l.ioc.active ? '' : ' (turned off)'}.`, 'tone-bad')}</div>`, { actions: html`${['ip', 'domain', 'hash'].includes(r.type) && html`<a class="btn btn-sm" href="#/hunting?pivot=${r.type === 'hash' ? 'file_hash' : r.type}&value=${encodeURIComponent(r.value)}">Correlate</a>`}${r.providers.some((p) => p.cached) && html`<button class="btn btn-sm" type="button" data-act="refresh" data-value="${r.value}">Check again</button>`}` })}
+      ${panel('External reputation', html`<ul class="log">${r.providers.map((p) => html`<li><header><span class="strong">${p.name}</span>${{ ok: () => verdict(p.verdict), not_configured: () => tag('Not configured'), skipped: () => tag('Not sent'), not_supported: () => tag('Type not supported'), error: () => tag('Failed', 'tone-bad') }[p.status]()}</header>${p.status === 'ok' ? html`${kv([['Score', p.score ?? '—'], ...Object.entries(p.detail || {}).filter(([, v]) => v !== null && typeof v !== 'object').map(([k, v]) => [words(k), String(v)])])}${p.cached && html`<p class="muted">Saved result from ${ago(p.checked_at)}.</p>`}` : p.note || ''}</li>`)}</ul>`)}
+      ${l.alerts.length > 0 && panel('Alerts with this indicator', html`<ul class="rows">${l.alerts.map((a) => html`<li><a href="#/alerts/${a.alert_id}">${a.title}</a>${status(a.status)}</li>`)}</ul>`)}</div>`);
   }
-}
-
-function renderIpRows() {
-  const body = document.getElementById('intelIpRows');
-  if (!body) return;
-  const q = document.getElementById('intelSearch')?.value.trim().toLowerCase() || '';
-  const rows = q ? cachedAddresses.filter((r) => r.source_ip.toLowerCase().includes(q)) : cachedAddresses;
-  if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="8" class="empty-cell">No matching IP addresses found.</td></tr>';
-    return;
-  }
-  body.innerHTML = rows.map((r) => `
-    <tr>
-      <td class="mono text-strong">${esc(r.source_ip)}</td>
-      <td class="mono ${r.failures >= 5 ? 'text-red' : ''}">${r.failures}</td>
-      <td class="mono text-green">${r.successes}</td>
-      <td class="mono">${r.accounts}</td>
-      <td class="mono">${r.open_alerts}</td>
-      <td>${r.local_block === 'blocked' ? '<span class="badge sev-critical">Blocked</span>' : '<span class="badge sev-info">Not Blocked</span>'}</td>
-      <td class="muted">${esc(r.geo?.note)}</td>
-      <td class="action-group">
-        <button class="button button-small button-secondary" data-intel-inspect="${esc(r.source_ip)}" type="button">Inspect</button>
-        ${canMutate() ? (r.local_block === 'blocked'
-          ? `<button class="button button-small button-secondary" data-intel-unblock="${esc(r.source_ip)}" type="button">Unblock</button>`
-          : `<button class="button button-small button-danger" data-intel-block="${esc(r.source_ip)}" type="button">Block</button>`) : ''}
-      </td>
-    </tr>`).join('');
-}
-
-async function inspectIp(ip) {
-  const body = openDrawer({
-    eyebrow: 'IP INTELLIGENCE DOSSIER',
-    title: ip,
-    subtitle: 'Local telemetry, alerts, incidents, and block status',
-    bodyHtml: '<div class="empty-cell">Loading IP profile…</div>'
+  wire(root, {
+    lookup: ({ value }) => look(value), refresh: (el) => look(el.dataset.value, true), find: (v) => { q = v.q.trim(); return draw(); },
+    toggle: async (el) => { toast((await patchJson(`/api/soc/intel/iocs/${el.dataset.id}`, { active: el.dataset.on === '1' })).message); await draw(); },
+    sync: async (el) => { el.textContent = 'Syncing…'; try { toast((await postJson(`/api/soc/intel/feeds/${el.dataset.id}/sync`)).message); } finally { await draw(); } },
+    unblock: async (el) => { toast((await postJson('/api/intel/unblock', { source_ip: el.dataset.ip })).message); await draw(); },
+    block: () => openModal({ title: 'Block address', confirm: 'Add to block list', danger: true, note: 'Adds the address to the BlueWatch block list. It does not change a firewall.', body: html`${field('source_ip', 'Address', { required: true, maxlength: 45 })}${field('reason', 'Reason', { required: true, minlength: 4, maxlength: 250 })}`, onSubmit: async (v) => { toast((await postJson('/api/intel/block', v)).message); await draw(); } }),
+    add: () => openModal({ title: 'Add indicators', confirm: 'Add indicators', note: 'The last 30 days of events are checked as soon as you save.', body: html`${area('values', 'Addresses, domains, URLs or hashes, one per line', '', 'rows="5" maxlength="14000" required')}<div class="fields">${field('threat_type', 'Threat type', { maxlength: 60, placeholder: 'phishing' })}${select('severity', 'Severity', SEV, 'high')}${field('confidence', 'Confidence %', { type: 'number', min: 0, max: 100, value: 70 })}${field('expires_days', 'Expires after days', { type: 'number', min: 1, max: 3650, placeholder: 'Never' })}</div>${field('source', 'Source', { maxlength: 80, placeholder: 'manual' })}${field('description', 'Description', { maxlength: 500 })}`,
+      onSubmit: async (v) => { toast((await postJson('/api/soc/intel/iocs', { ...v, confidence: Number(v.confidence), expires_days: v.expires_days ? Number(v.expires_days) : undefined })).message); await draw(); } })
   });
-  if (!body) return;
-  try {
-    const data = await requestJson(`/api/intel/${encodeURIComponent(ip)}`);
-    const s = data.summary || {};
-    body.innerHTML = `
-      <div class="kv-grid">
-        <div class="kv-box"><span>Total Events</span><strong class="mono">${s.events} (${s.failures} fail / ${s.successes} ok)</strong></div>
-        <div class="kv-box"><span>Distinct Usernames</span><strong class="mono">${s.accounts}</strong></div>
-        <div class="kv-box"><span>First / Last Seen</span><strong class="mono">${dateText(s.first_seen)} → ${dateText(s.last_seen)}</strong></div>
-        <div class="kv-box"><span>External Reputation</span><strong class="muted">Unavailable (local only)</strong></div>
-      </div>
-      <div class="notice notice-info mb-16"><strong>Address Classification:</strong> ${esc(data.geo?.note)}</div>
-
-      ${canMutate() ? `
-        <div class="action-group mb-16">
-          ${data.block?.active ? `<button class="button button-secondary" id="drawerUnblockIp" type="button">Lift Local Block</button>` : `<button class="button button-danger" id="drawerBlockIp" type="button">◎ Block IP in Console</button>`}
-        </div>` : ''}
-
-      <h3>Associated Alerts (${data.alerts.length})</h3>
-      ${data.alerts.length ? `<div class="timeline-list mb-16">${data.alerts.map((a) => `<div class="timeline-item">${sevBadge(a.severity)} ${statusBadge(a.status)} · <strong class="mono">${esc(a.username)}</strong> (${a.failure_count} failures)</div>`).join('')}</div>` : '<p class="muted mb-16">No alerts for this IP.</p>'}
-
-      <h3>Recent Events (${data.events.length})</h3>
-      ${data.events.length ? `<div class="table-scroll"><table><thead><tr><th>Time (UTC)</th><th>User</th><th>Outcome</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono">${dateText(e.event_time, true)}</td><td class="mono">${esc(e.username)}</td><td>${outcomeBadge(e.outcome)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No events recorded.</p>'}`;
-
-    document.getElementById('drawerBlockIp')?.addEventListener('click', () => openBlockModal(ip, () => inspectIp(ip)));
-    document.getElementById('drawerUnblockIp')?.addEventListener('click', async () => {
-      await unblockIp(ip);
-      inspectIp(ip);
-    });
-  } catch (err) {
-    body.innerHTML = `<div class="notice notice-error">${esc(err.message)}</div>`;
-  }
-}
-
-function openBlockModal(prefillIp, onDone) {
-  openModal({
-    eyebrow: 'LOCAL BLOCKLIST',
-    title: 'Block IP Address',
-    subtitle: 'Records a local block entry in BlueWatch SQLite (does not alter host firewall).',
-    bodyHtml: `
-      <div class="stack-form">
-        <div><label for="blkIp">IPv4 or IPv6 address</label><input id="blkIp" value="${esc(prefillIp)}" maxlength="45" placeholder="e.g. 192.0.2.25" required></div>
-        <div><label for="blkReason">Reason (4-250 characters)</label><input id="blkReason" maxlength="250" placeholder="e.g. Repeated brute-force attempts" required></div>
-      </div>`,
-    confirmLabel: 'Confirm Block',
-    confirmClass: 'button-danger',
-    onConfirm: async (close) => {
-      const res = await postJson('/api/intel/block', {
-        source_ip: document.getElementById('blkIp').value.trim(),
-        reason: document.getElementById('blkReason').value.trim()
-      });
-      close();
-      toast(res.message);
-      await Promise.all([fetchIntel(), refreshTopbarStatus()]);
-      if (onDone) onDone();
-    }
-  });
-}
-
-async function unblockIp(ip) {
-  try {
-    const res = await postJson('/api/intel/unblock', { source_ip: ip });
-    toast(res.message);
-    await Promise.all([fetchIntel(), refreshTopbarStatus()]);
-  } catch (err) {
-    toast(err.message, true);
-  }
+  await draw();
+  if (params.value && tab === 'lookup' && can('intel.lookup')) await look(params.value);
 }

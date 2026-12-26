@@ -34,8 +34,14 @@ router.get('/', (req, res) => {
     FROM login_events WHERE source_ip LIKE ? ESCAPE '\\'
     GROUP BY source_ip ORDER BY failures DESC LIMIT 6`).all(term);
 
+  const detections = db.prepare(`SELECT alert_id, alert_uid, title, severity, status, data_origin FROM detection_alerts
+    WHERE title LIKE ? ESCAPE '\\' OR src_ip LIKE ? ESCAPE '\\' OR username LIKE ? ESCAPE '\\' OR hostname LIKE ? ESCAPE '\\' OR alert_uid LIKE ? ESCAPE '\\'
+    ORDER BY risk_score DESC LIMIT 6`).all(term, term, term, term, term);
+  const endpoints = db.prepare("SELECT endpoint_id, hostname, data_origin FROM endpoints WHERE hostname LIKE ? ESCAPE '\\' LIMIT 4").all(term);
   res.json({
     query: q,
+    detections,
+    endpoints,
     data_origin: 'local_sqlite',
     events,
     alerts,

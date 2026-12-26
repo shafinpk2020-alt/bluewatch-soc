@@ -6,6 +6,9 @@ const db = require('../db');
 const { hashPassword,verifyPassword } = require('../utils/security');
 const { issueCsrf,checkCsrf,loginLimit,recordFailedLogin,clearFailedLogins,requireAdmin,regenerateSession,saveSession } = require('../middleware/auth');
 const { audit } = require('../utils/audit');
+const { revokeSessions } = require('../utils/session_store');
+const { ROLE_PERMISSIONS, ROLE_LABELS } = require('../soc/permissions');
+const { recordOwnLogin } = require('../soc/pipeline');
 
 const router = express.Router();
 const dummyHash = hashPassword('BlueWatch non-existent account timing value');
@@ -20,6 +23,7 @@ router.post('/login',checkCsrf,loginLimit,async (req,res) => {
   if (!admin || !valid || Number(admin.active) === 0) {
     recordFailedLogin(req.loginLimitKey);
     audit(admin?.admin_id || null, 'auth.login.failure', username, req.ip || '127.0.0.1');
+    recordOwnLogin({ username, ip: req.ip, success: false });
     return res.status(401).json({ error:'The username or password was not recognized.' });
   }
   await regenerateSession(req);
@@ -29,13 +33,14 @@ router.post('/login',checkCsrf,loginLimit,async (req,res) => {
   req.session.csrfToken = crypto.randomBytes(32).toString('hex');
   db.prepare("UPDATE admins SET last_login_utc=datetime('now') WHERE admin_id=?").run(admin.admin_id);
   audit(admin.admin_id, 'auth.login.success', admin.username, req.ip || '127.0.0.1');
+  recordOwnLogin({ username: admin.username, ip: req.ip, success: true });
   try { await saveSession(req); clearFailedLogins(req.loginLimitKey); res.json({ ok:true }); }
   catch { res.status(500).json({ error:'Could not save sign-in session.' }); }
 });
 
 router.get('/me',requireAdmin,(req,res) => {
   const admin = db.prepare('SELECT admin_id, username, role, display_name, last_login_utc FROM admins WHERE admin_id=?').get(req.session.adminId);
-  res.json({ admin_id: Number(admin.admin_id), username:admin.username, role:admin.role || 'admin', display_name:admin.display_name || admin.username, last_login_utc: admin.last_login_utc || '', csrfToken:issueCsrf(req) });
+  res.json({ admin_id: Number(admin.admin_id), username:admin.username, role:admin.role || 'admin', permissions:ROLE_PERMISSIONS[admin.role] || [], role_label:ROLE_LABELS[admin.role] || admin.role, display_name:admin.display_name || admin.username, last_login_utc: admin.last_login_utc || '', csrfToken:issueCsrf(req) });
 });
 
 router.post('/password', requireAdmin, checkCsrf, (req, res) => {
@@ -47,6 +52,7 @@ router.post('/password', requireAdmin, checkCsrf, (req, res) => {
   const row = db.prepare('SELECT admin_id, username, password_hash FROM admins WHERE admin_id=?').get(req.session.adminId);
   if (!row || !verifyPassword(current, row.password_hash)) return res.status(401).json({ error: 'Current password is incorrect.' });
   db.prepare('UPDATE admins SET password_hash=? WHERE admin_id=?').run(hashPassword(next), row.admin_id);
+  revokeSessions(row.admin_id, req.sessionID);
   audit(row.admin_id, 'auth.password.change', row.username, 'Operator updated own password');
   res.json({ ok: true, message: 'Password updated.' });
 });

@@ -6,6 +6,7 @@ const db = require('../db');
 const { requireAdmin, checkCsrf, denyViewer } = require('../middleware/auth');
 const { displayBand } = require('../utils/classify');
 const { audit } = require('../utils/audit');
+const { afterLegacyInsert } = require('../soc/pipeline');
 const router = express.Router();
 router.use(requireAdmin);
 
@@ -82,6 +83,7 @@ router.post('/', checkCsrf, denyViewer, (req, res) => {
   if (!['success', 'failure'].includes(outcome)) return res.status(422).json({ error: 'Choose a successful or failed result.' });
   const result = db.prepare("INSERT INTO login_events (username,source_ip,outcome,event_source,simulated_by_admin_id) VALUES (?,?,?,'demo_simulator',?)")
     .run(username, sourceIp, outcome, req.session.adminId);
+  afterLegacyInsert(Number(result.lastInsertRowid));
   audit(req.session.adminId, 'event.simulate', String(result.lastInsertRowid), `${outcome} ${sourceIp}`);
   res.json({ ok: true, message: 'Demo login event recorded. No password was collected.' });
 });

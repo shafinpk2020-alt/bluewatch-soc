@@ -1,38 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="">
-  <title>Analyst Sign In · BlueWatch SOC</title>
+  <title>Sign in · BlueWatch</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/css/styles.css">
   <script type="module" src="/js/login.js"></script>
 </head>
 <body class="login-page">
-  <main class="login-card">
-    <div class="login-brand">
-      <div class="brand-mark" aria-hidden="true">BW</div>
-      <div class="brand-text">
-        <strong>BlueWatch</strong>
-        <small>Enterprise SOC Console</small>
-      </div>
-    </div>
-    <p class="eyebrow">SECURITY OPERATIONS AUTHENTICATION</p>
-    <h1>Sign in to SOC Workstation</h1>
-    <p class="muted mb-16">Authenticate with your BlueWatch operator credentials to monitor events, triage alerts, and manage incidents.</p>
-    <div class="notice notice-error mb-16" id="loginError" role="alert" hidden></div>
-    <form id="loginForm" class="stack-form">
-      <div>
-        <label for="username">Operator username</label>
-        <input id="username" name="username" type="text" maxlength="32" autocomplete="username" placeholder="Enter operator username" required autofocus>
-      </div>
-      <div>
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" maxlength="200" autocomplete="current-password" placeholder="Enter password" required>
-      </div>
-      <button class="button button-primary button-wide mt-12" type="submit" disabled>Authenticate</button>
+  <main class="login-card panel">
+    <div class="brand"><img src="/favicon.svg" alt="" width="36" height="36"><span><strong>BlueWatch</strong><small>Security operations</small></span></div>
+    <h1>Sign in</h1>
+    <div class="notice tone-bad" id="loginError" role="alert" hidden></div>
+    <form id="loginForm" class="stack">
+      <label class="field"><span>Username</span><input id="username" name="username" type="text" maxlength="32" autocomplete="username" required autofocus></label>
+      <label class="field"><span>Password</span><input id="password" name="password" type="password" maxlength="200" autocomplete="current-password" required></label>
+      <button class="btn btn-primary" type="submit" disabled>Sign in</button>
     </form>
-    <p class="login-footnote">Local SQLite SOC platform · Protected by salted scrypt, HttpOnly session, and CSRF validation.</p>
+    <p class="muted">Sign-in attempts are recorded. Repeated failures are blocked for a while.</p>
   </main>
 </body>
 </html>
