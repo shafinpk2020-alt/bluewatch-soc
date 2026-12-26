@@ -1,7 +1,7 @@
 'use strict';
 
 const CRITICAL_FAILURES = 15;
-const ROLES = ['admin', 'analyst', 'viewer'];
+const ROLES = ['admin', 'l3_analyst', 'l2_analyst', 'l1_analyst', 'analyst', 'viewer'];
 const INCIDENT_STATUSES = ['new', 'investigating', 'escalated', 'resolved', 'closed'];
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 

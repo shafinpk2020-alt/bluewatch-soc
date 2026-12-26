@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const db = require('../db');
+const { can } = require('../soc/permissions');
 const failedLogins = new Map();
 
 function attachOperator(req) {
@@ -30,6 +31,13 @@ function denyViewer(req,res,next) {
   if (!attachOperator(req)) return res.status(401).json({ error: 'Your session ended. Sign in again.' });
   if (req.operatorRole === 'viewer') return res.status(403).json({ error: 'Viewers can review monitoring data but cannot change it.' });
   next();
+}
+function requirePermission(permission) {
+  return (req,res,next) => {
+    if (!attachOperator(req)) return res.status(401).json({ error: 'Your session ended. Sign in again.' });
+    if (!can(req.operatorRole, permission)) return res.status(403).json({ error: 'Your role cannot perform that action.' });
+    next();
+  };
 }
 function issueCsrf(req) {
   if (!req.session.csrfToken) req.session.csrfToken = crypto.randomBytes(32).toString('hex');
@@ -71,4 +79,4 @@ function clearFailedLogins(key) { failedLogins.delete(key); }
 function regenerateSession(req) { return new Promise((resolve,reject) => req.session.regenerate((error) => error ? reject(error) : resolve())); }
 function saveSession(req) { return new Promise((resolve,reject) => req.session.save((error) => error ? reject(error) : resolve())); }
 
-module.exports = { requireAdmin,requireRole,denyViewer,issueCsrf,checkCsrf,loginLimit,recordFailedLogin,clearFailedLogins,regenerateSession,saveSession };
+module.exports = { requireAdmin,requireRole,requirePermission,denyViewer,issueCsrf,checkCsrf,loginLimit,recordFailedLogin,clearFailedLogins,regenerateSession,saveSession };

@@ -1,158 +1,28 @@
-import { requestJson } from '../api.js';
-import { esc, dateText, sevBadge, statusBadge, toast } from '../ui.js';
-import { drawGroupedBars } from '../charts.js';
+import { get } from '../api.js';
+import { $, html, mount, wire, head, panel, kpi, table, select, num, duration, sev, status, when, risk, originTag, notice, icon, empty, dateText } from '../ui.js';
+import { columnChart } from '../charts.js';
+import { origin } from './shared.js';
 
-const state = { days: 30 };
-
-export async function loadReports() {
-  const root = document.getElementById('view-reports');
-  if (!root) return;
-
-  if (!root.dataset.rendered) {
-    root.innerHTML = `
-      <div class="page-heading">
-        <div>
-          <p class="eyebrow">EXECUTIVE &amp; COMPLIANCE REPORTING</p>
-          <h1>Reports &amp; Analytics</h1>
-          <p class="muted">Generate daily, weekly, monthly, or quarterly security posture summaries and export CSV/PDF reports.</p>
-        </div>
-        <div class="heading-actions">
-          <select id="repDays" class="select" aria-label="Report period">
-            <option value="1">Daily Summary (Last 24h)</option>
-            <option value="7">Weekly Report (Last 7 Days)</option>
-            <option value="30" selected>Monthly Report (Last 30 Days)</option>
-            <option value="90">Quarterly Report (Last 90 Days)</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="kpi-grid" id="repKpis"></div>
-
-      <div class="report-grid">
-        <article class="panel report-export-card">
-          <div>
-            <div class="panel-heading">
-              <div><h2>Security Summary &amp; Login Activity</h2><p class="muted">Executive counts, authentication breakdown, and top sources</p></div>
-            </div>
-            <div class="chart-wrap"><canvas id="chartRepDaily"></canvas></div>
-          </div>
-          <div class="action-group mt-12">
-            <a id="dlSummaryPdf" class="button button-primary" href="/export.pdf?days=30&amp;dataset=summary">Download Summary PDF</a>
-            <a id="dlSummaryCsv" class="button button-secondary" href="/export.csv?days=30&amp;dataset=summary">Summary CSV</a>
-            <a id="dlLoginsPdf" class="button button-secondary" href="/export.pdf?days=30&amp;dataset=logins">Login Activity PDF</a>
-            <a id="dlEventsCsv" class="button button-secondary" href="/export.csv?days=30&amp;dataset=events">Events CSV</a>
-          </div>
-        </article>
-
-        <article class="panel report-export-card">
-          <div>
-            <div class="panel-heading">
-              <div><h2>Threat Detection &amp; Incident Reports</h2><p class="muted">Stored analyzer findings and incident investigation summaries</p></div>
-            </div>
-            <div class="table-scroll">
-              <table>
-                <thead><tr><th>Top Source IP</th><th>Failures</th><th>Targeted Accounts</th><th>Range Context</th></tr></thead>
-                <tbody id="repTopSources"><tr><td colspan="4" class="empty-cell">Loading…</td></tr></tbody>
-              </table>
-            </div>
-          </div>
-          <div class="action-group mt-12">
-            <a id="dlThreatsPdf" class="button button-primary" href="/export.pdf?days=30&amp;dataset=threats">Threat Detection PDF</a>
-            <a id="dlAlertsCsv" class="button button-secondary" href="/export.csv?days=30&amp;dataset=alerts">Alerts CSV</a>
-            <a id="dlIncidentsPdf" class="button button-secondary" href="/export.pdf?days=30&amp;dataset=incidents">Incidents PDF</a>
-            <a id="dlIncidentsCsv" class="button button-secondary" href="/export.csv?days=30&amp;dataset=incidents">Incidents CSV</a>
-          </div>
-        </article>
-      </div>
-
-      <div class="charts-grid-2">
-        <article class="panel table-panel">
-          <div class="panel-heading"><div><h2>Recent Alerts in Period</h2><p class="muted">Up to 20 alerts created in selected window</p></div></div>
-          <div class="table-scroll">
-            <table>
-              <thead><tr><th>ID</th><th>Severity</th><th>User</th><th>IP</th><th>Failures</th><th>Status</th></tr></thead>
-              <tbody id="repAlertRows"><tr><td colspan="6" class="empty-cell">Loading…</td></tr></tbody>
-            </table>
-          </div>
-        </article>
-
-        <article class="panel table-panel">
-          <div class="panel-heading"><div><h2>Recent Incidents in Period</h2><p class="muted">Up to 20 incidents opened in selected window</p></div></div>
-          <div class="table-scroll">
-            <table>
-              <thead><tr><th>ID</th><th>Severity</th><th>Title</th><th>Status</th><th>Updated</th></tr></thead>
-              <tbody id="repIncRows"><tr><td colspan="5" class="empty-cell">Loading…</td></tr></tbody>
-            </table>
-          </div>
-        </article>
-      </div>`;
-
-    document.getElementById('repDays')?.addEventListener('change', (e) => {
-      state.days = Number(e.target.value);
-      fetchReport();
-    });
-
-    root.dataset.rendered = '1';
-  }
-
-  await fetchReport();
-}
-
-async function fetchReport() {
-  try {
-    const data = await requestJson(`/api/reports?days=${state.days}`);
-    const d = data.days;
-
-    document.getElementById('dlSummaryPdf').href = `/export.pdf?days=${d}&dataset=summary`;
-    document.getElementById('dlSummaryCsv').href = `/export.csv?days=${d}&dataset=summary`;
-    document.getElementById('dlLoginsPdf').href = `/export.pdf?days=${d}&dataset=logins`;
-    document.getElementById('dlEventsCsv').href = `/export.csv?days=${d}&dataset=events`;
-    document.getElementById('dlThreatsPdf').href = `/export.pdf?days=${d}&dataset=threats`;
-    document.getElementById('dlAlertsCsv').href = `/export.csv?days=${d}&dataset=alerts`;
-    document.getElementById('dlIncidentsPdf').href = `/export.pdf?days=${d}&dataset=incidents`;
-    document.getElementById('dlIncidentsCsv').href = `/export.csv?days=${d}&dataset=incidents`;
-
-    const kpis = document.getElementById('repKpis');
-    if (kpis) {
-      const b = data.display_bands || {};
-      kpis.innerHTML = `
-        <article class="kpi-card accent-cyan"><div class="kpi-top"><span>Total Events</span></div><strong class="kpi-value">${data.events.total}</strong><span class="kpi-sub">Last ${d} day(s)</span></article>
-        <article class="kpi-card accent-red"><div class="kpi-top"><span>Failed Logins</span></div><strong class="kpi-value">${data.events.failures}</strong><span class="kpi-sub">Rejected attempts</span></article>
-        <article class="kpi-card accent-green"><div class="kpi-top"><span>Successful Logins</span></div><strong class="kpi-value">${data.events.successes}</strong><span class="kpi-sub">Accepted attempts</span></article>
-        <article class="kpi-card accent-orange"><div class="kpi-top"><span>Crit / High / Med / Low</span></div><strong class="kpi-value">${b.critical || 0}/${b.high || 0}/${b.medium || 0}/${b.low || 0}</strong><span class="kpi-sub">Alert display bands</span></article>
-        <article class="kpi-card accent-blue"><div class="kpi-top"><span>Incidents</span></div><strong class="kpi-value">${data.incidents.total}</strong><span class="kpi-sub">${data.incidents.open} currently open</span></article>`;
-    }
-
-    const daily = data.daily_breakdown || [];
-    drawGroupedBars('chartRepDaily', {
-      labels: daily.length ? daily.map((r) => String(r.day).slice(5)) : ['No Data'],
-      groups: [
-        { label: 'Failed', color: '#ef4444', values: daily.length ? daily.map((r) => r.failures) : [0] },
-        { label: 'Success', color: '#10b981', values: daily.length ? daily.map((r) => r.successes) : [0] }
-      ]
-    });
-
-    const topBody = document.getElementById('repTopSources');
-    if (topBody) {
-      topBody.innerHTML = data.top_sources?.length
-        ? data.top_sources.map((s) => `<tr><td class="mono text-strong">${esc(s.source_ip)}</td><td class="mono text-red">${s.failures}</td><td class="mono">${s.accounts}</td><td class="muted">${esc(s.address_context)}</td></tr>`).join('')
-        : '<tr><td colspan="4" class="empty-cell">No failed login sources in this period.</td></tr>';
-    }
-
-    const alBody = document.getElementById('repAlertRows');
-    if (alBody) {
-      alBody.innerHTML = data.recent_alerts?.length
-        ? data.recent_alerts.map((a) => `<tr><td class="mono">#${Number(a.alert_id)}</td><td>${sevBadge(a.display_band)}</td><td class="mono">${esc(a.username)}</td><td class="mono">${esc(a.source_ip)}</td><td class="mono">${a.failure_count}</td><td>${statusBadge(a.status)}</td></tr>`).join('')
-        : '<tr><td colspan="6" class="empty-cell">No alerts in this window.</td></tr>';
-    }
-
-    const incBody = document.getElementById('repIncRows');
-    if (incBody) {
-      incBody.innerHTML = data.recent_incidents?.length
-        ? data.recent_incidents.map((i) => `<tr><td class="mono">#${Number(i.incident_id)}</td><td>${sevBadge(i.severity)}</td><td>${esc(i.title)}</td><td>${statusBadge(i.status)}</td><td class="mono">${dateText(i.updated_at)}</td></tr>`).join('')
-        : '<tr><td colspan="5" class="empty-cell">No incidents in this window.</td></tr>';
-    }
-  } catch (err) {
-    toast(err.message, true);
-  }
+const TYPES = [['daily', 'Daily security report', 1], ['weekly', 'Weekly threat report', 7], ['incidents', 'Incident summary', 30], ['critical', 'Critical alert report', 7], ['detection', 'Detection performance', 30], ['workload', 'Analyst workload', 30]];
+const PERIOD = [['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 365 days']];
+export default async function reports(root, { id, params }) {
+  const type = TYPES.find((t) => t[0] === id) || TYPES[0], days = PERIOD.some(([v]) => v === params.days) ? params.days : String(type[2]);
+  const r = await get(`/api/soc/reports/${type[0]}`, { days, origin: origin() }), m = r.metrics, link = (format) => `/api/soc/reports/${type[0]}?${new URLSearchParams({ days, format, ...(origin() ? { origin: origin() } : {}) })}`;
+  const response = html`<div class="kpis">${kpi('Mean time to detect', duration(m.mttd_minutes), m.mttd_sample ? `First event to alert, ${num(m.mttd_sample)} alerts` : 'No alerts')}${kpi('Mean time to acknowledge', duration(m.mtta_minutes), m.mtta_sample ? `${num(m.mtta_sample)} alerts` : 'None acknowledged')}${kpi('Mean time to respond', duration(m.mttr_minutes), m.mttr_sample ? `Opened to resolved, ${num(m.mttr_sample)} incidents` : 'None resolved')}${kpi('False-positive rate', m.false_positive_rate === null ? 'n/a' : `${m.false_positive_rate}%`, m.false_positive_sample ? `Of ${num(m.false_positive_sample)} classified alerts` : 'No classified alerts')}</div>`;
+  const overview = html`<div class="kpis">${kpi('Events', num(r.events.total), `${num(r.events.collected)} collected, ${num(r.events.simulated)} simulated`)}${kpi('Failed sign-ins', num(r.events.failed_auth), 'In this period')}${kpi('Alerts', num(r.alerts.total), `${num(r.alerts.critical)} critical, ${num(r.alerts.high)} high`)}${kpi('Incidents opened', num(r.incidents.length), `${num(r.incidents.filter((i) => ['resolved', 'closed'].includes(i.stage)).length)} resolved`)}</div>`;
+  const charts = html`<div class="grid-2">${panel('Events per day', html`<div class="chart" id="eventsDay"></div>`)}${panel('Alerts per day', html`<div class="chart" id="alertsDay"></div>`)}</div>`;
+  const critical = panel('Critical and high alerts', table(['Severity', 'Alert', 'Risk', 'Source', 'Target', 'Detected (UTC)', 'Result', 'Origin'], r.critical_alerts.map((a) => [sev(a.severity), html`<span class="title-cell">${a.title}</span><small>${a.alert_uid}</small>`, risk(a.risk_score), html`<span class="mono">${a.src_ip}</span>`, a.target_asset || '—', when(a.detected_at), status(a.classification || a.status), originTag(a.data_origin)]), empty('None in this period')), { flush: true });
+  const incidents = panel('Incidents', table(['Priority', 'Incident', 'Severity', 'Stage', 'Assigned', '#Alerts', 'Opened (UTC)', 'Resolved (UTC)', 'Origin'], r.incidents.map((i) => [i.priority, html`<a class="title-cell" href="#/incidents/${i.incident_id}">${i.title}</a><small>${i.resolution_note}</small>`, sev(i.severity), status(i.stage), i.assignee || 'Nobody', i.alerts, when(i.created_at), when(i.resolved_at), originTag(i.data_origin)]), empty('None in this period')), { flush: true });
+  const rules = panel('Rule performance', table(['Rule', '#Alerts', '#Open', '#True positive', '#False positive', '#Benign', '#False-positive rate', '#Average risk'], r.rules.map((x) => [html`<a href="#/threats?rule=${x.rule_id}">${x.name}</a><small>${x.rule_id}</small>`, x.alerts, x.open, x.true_positive, x.false_positive, x.benign, x.false_positive_rate === null ? 'n/a' : `${x.false_positive_rate}%`, x.average_risk]), empty('No detections in this period')), { flush: true });
+  const sources = panel('Top alert sources', table(['Source', '#Alerts', '#Highest risk'], r.top_sources.map((s) => [html`<span class="mono">${s.src_ip}</span>`, s.alerts, s.max_risk]), empty('None in this period')), { flush: true });
+  const work = panel('Workload by analyst', table(['Analyst', 'Role', '#Open alerts', '#Alerts closed', '#Open incidents', '#Incidents resolved'], r.workload.map((w) => [w.username, w.role.replace('_analyst', '').toUpperCase(), w.open_alerts, w.alerts_closed, w.open_incidents, w.incidents_resolved]), empty('No analysts')), { flush: true, note: 'Open work is counted now. Closed and resolved work is counted in the period.' });
+  const old = (set, label) => html`<li><span>${label}</span><span class="actions"><a href="/export.csv?days=${days}&dataset=${set}">CSV</a><a href="/export.pdf?days=${days}&dataset=${{ events: 'logins', alerts: 'threats' }[set] || set}">PDF</a></span></li>`;
+  mount(root, [head('Reports', html`Built from stored records for ${dateText(r.period.start)} to ${dateText(r.period.end)} UTC.`, html`<a class="btn" href="${link('csv')}">${icon('download')}CSV</a><a class="btn btn-primary" href="${link('pdf')}">${icon('download')}PDF</a>`),
+    html`<section class="panel"><form class="filters">${select('type', 'Report', TYPES, type[0], 'pick')}${select('days', 'Period', PERIOD, days, 'pick')}</form></section>`,
+    notice(html`${r.title}. ${r.scope}. Alerts are heuristic detections until an analyst classifies them.`, r.origin !== 'collected' && r.events.simulated ? 'tone-sim' : ''),
+    ...{ daily: [overview, response, critical, incidents], weekly: [overview, response, charts, rules, sources, critical, incidents], incidents: [response, incidents], critical: [critical], detection: [response, charts, rules], workload: [work] }[type[0]],
+    html`<div class="grid-2">${panel('How the figures are calculated', html`<ul class="rows">${[['Time to detect', r.definitions.mttd], ['Time to acknowledge', r.definitions.mtta], ['Time to respond', r.definitions.mttr], ['False-positive rate', r.definitions.false_positive_rate]].map(([k, v]) => html`<li><span><strong>${k}</strong><small>${v}</small></span></li>`)}</ul>`)}${panel('Simulated sign-in exports', html`<ul class="rows">${old('summary', 'Summary')}${old('events', 'Sign-in events')}${old('alerts', 'Analyzer alerts')}${old('incidents', 'Incidents')}</ul>`, { note: 'The original BlueWatch exports, kept for existing users' })}</div>`]);
+  const chart = (sel, rows, key, label, cls) => { const el = $(root, sel); if (el) columnChart(el, { labels: rows.map((x) => x.day.slice(5)), titles: rows.map((x) => x.day), values: rows.map((x) => x[key]), label, cls, height: 150 }); };
+  chart('#eventsDay', r.daily, 'events', 'Events', 'c1'); chart('#alertsDay', r.daily_alerts, 'alerts', 'Alerts', 'c3');
+  wire(root, { pick: (el) => { const f = Object.fromEntries(new FormData(el.form)); location.hash = `#/reports/${f.type}?days=${el.name === 'type' ? TYPES.find((t) => t[0] === f.type)[2] : f.days}`; } });
 }

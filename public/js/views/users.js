@@ -1,148 +1,20 @@
-import { requestJson, postJson, patchJson } from '../api.js';
-import { isAdmin } from '../store.js';
-import { esc, dateText, toast, openModal } from '../ui.js';
+import { get, postJson, patchJson } from '../api.js';
+import { getUser } from '../store.js';
+import { html, mount, wire, panel, table, select, field, openModal, toast, tag, when } from '../ui.js';
 
-export async function loadUsers() {
-  const root = document.getElementById('view-users');
-  if (!root) return;
-
-  if (!isAdmin()) {
-    root.innerHTML = '<div class="notice notice-error">Administrator access is required to manage SOC operators.</div>';
-    return;
-  }
-
-  if (!root.dataset.rendered) {
-    root.innerHTML = `
-      <div class="page-heading">
-        <div>
-          <p class="eyebrow">ROLE-BASED ACCESS CONTROL (RBAC)</p>
-          <h1>User &amp; Access Management</h1>
-          <p class="muted">Provision and manage SOC administrators, tier-1/2 analysts, and read-only viewers.</p>
-        </div>
-        <div class="heading-actions">
-          <button class="button button-primary" id="usrCreateBtn" type="button">＋ Add SOC Operator</button>
-        </div>
-      </div>
-
-      <div class="notice notice-info mb-16">
-        <strong>Role Permissions:</strong> <span class="mono">admin</span> (full platform + user/rule config) · <span class="mono">analyst</span> (triage alerts, incidents, blocklists, scans) · <span class="mono">viewer</span> (read-only monitoring access).
-      </div>
-
-      <article class="panel table-panel">
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th>ID</th><th>Username</th><th>Display Name</th><th>Role</th><th>Status</th><th>Last Login (UTC)</th><th>Created (UTC)</th><th>Action</th></tr></thead>
-            <tbody id="usrRows"><tr><td colspan="8" class="empty-cell">Loading operators…</td></tr></tbody>
-          </table>
-        </div>
-      </article>`;
-
-    document.getElementById('usrCreateBtn')?.addEventListener('click', openCreateUserModal);
-    document.getElementById('usrRows')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-edit-user]');
-      if (btn) {
-        const user = cachedUsers.find((u) => Number(u.admin_id) === Number(btn.dataset.editUser));
-        if (user) openEditUserModal(user);
-      }
-    });
-
-    root.dataset.rendered = '1';
-  }
-
-  await fetchUsers();
-}
-
-let cachedUsers = [];
-
-async function fetchUsers() {
-  const tbody = document.getElementById('usrRows');
-  if (!tbody) return;
-  try {
-    const data = await requestJson('/api/users');
-    cachedUsers = data.users || [];
-    tbody.innerHTML = cachedUsers.map((u) => `
-      <tr>
-        <td class="mono">#${Number(u.admin_id)}</td>
-        <td class="mono text-strong">${esc(u.username)}</td>
-        <td>${esc(u.display_name || '—')}</td>
-        <td><span class="badge ${u.role === 'admin' ? 'sev-high' : u.role === 'analyst' ? 'sev-low' : 'sev-info'}">${esc(u.role)}</span></td>
-        <td>${Number(u.active) === 1 ? '<span class="badge outcome-success">Active</span>' : '<span class="badge outcome-failure">Disabled</span>'}</td>
-        <td class="mono">${dateText(u.last_login_utc, true)}</td>
-        <td class="mono">${dateText(u.created_at)}</td>
-        <td><button class="button button-small button-secondary" data-edit-user="${Number(u.admin_id)}" type="button">Edit</button></td>
-      </tr>`).join('');
-  } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">${esc(err.message)}</td></tr>`;
-  }
-}
-
-function openCreateUserModal() {
-  openModal({
-    eyebrow: 'PROVISION OPERATOR',
-    title: 'Create SOC User Account',
-    bodyHtml: `
-      <div class="stack-form">
-        <div class="two-fields">
-          <div><label for="cuUser">Username (3-32 chars)</label><input id="cuUser" maxlength="32" placeholder="e.g. analyst.khan" required></div>
-          <div><label for="cuRole">Role</label><select id="cuRole"><option value="analyst" selected>Analyst</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select></div>
-        </div>
-        <div><label for="cuName">Display name (optional)</label><input id="cuName" maxlength="64" placeholder="e.g. Sara Khan"></div>
-        <div><label for="cuPass">Password (12-200 characters)</label><input id="cuPass" type="password" maxlength="200" required></div>
-      </div>`,
-    confirmLabel: 'Create Operator',
-    onConfirm: async (close) => {
-      const res = await postJson('/api/users', {
-        username: document.getElementById('cuUser').value.trim(),
-        role: document.getElementById('cuRole').value,
-        display_name: document.getElementById('cuName').value.trim(),
-        password: document.getElementById('cuPass').value
-      });
-      close();
-      toast(res.message);
-      fetchUsers();
-    }
+const ROLES = [['admin', 'Administrator', 'Everything, including users, keys and settings'], ['l3_analyst', 'L3 Analyst', 'Approves disruptive actions, tunes rules, assigns work, adds logs, reads the audit log'], ['l2_analyst', 'L2 Analyst', 'Investigates and manages incidents, runs playbooks, manages indicators'], ['l1_analyst', 'L1 Analyst', 'Triages alerts, opens incidents, adds notes'], ['analyst', 'Analyst (earlier version)', 'Same access as L2, kept for existing accounts'], ['viewer', 'Viewer', 'Reads everything, changes nothing']];
+const label = (role) => ROLES.find((r) => r[0] === role)?.[1] || role;
+export async function users(root) {
+  let list = [];
+  const draw = async () => {
+    ({ users: list } = await get('/api/users'));
+    mount(root, [panel('People', table(['Username', 'Name', 'Role', 'State', 'Last sign-in (UTC)', 'Created (UTC)', ''], list.map((u) => [html`<strong>${u.username}</strong>${u.admin_id === getUser().admin_id && html`<small>You</small>`}`, u.display_name || '—', label(u.role), u.active ? tag('Active', 'tone-good') : tag('Disabled', 'tone-bad'), when(u.last_login_utc), when(u.created_at), html`<button class="btn btn-sm" type="button" data-act="edit" data-id="${u.admin_id}">Edit</button>`])), { flush: true, actions: html`<button class="btn btn-sm btn-primary" type="button" data-act="add">Add user</button>` }),
+      panel('What each role can do', html`<ul class="rows">${ROLES.map(([, name, text]) => html`<li><span><strong>${name}</strong><small>${text}</small></span></li>`)}</ul>`)]);
+  };
+  const common = (u) => html`<div class="fields">${select('role', 'Role', ROLES, u?.role || 'l1_analyst')}${field('display_name', 'Name', { value: u?.display_name || '', maxlength: 64 })}</div>`;
+  wire(root, {
+    add: () => openModal({ title: 'Add user', confirm: 'Add user', body: html`${field('username', 'Username', { required: true, minlength: 3, maxlength: 32, autocomplete: 'off' })}${common()}${field('password', 'Password', { type: 'password', required: true, minlength: 12, maxlength: 200, autocomplete: 'new-password' }, 'At least 12 characters')}`, onSubmit: async (v) => { toast((await postJson('/api/users', v)).message); await draw(); } }),
+    edit: (el) => { const u = list.find((x) => String(x.admin_id) === el.dataset.id); openModal({ title: `Edit ${u.username}`, note: 'Disabling a user or changing the password ends their sessions.', body: html`${common(u)}${select('active', 'State', [['1', 'Active'], ['0', 'Disabled']], u.active ? '1' : '0')}${field('password', 'New password', { type: 'password', minlength: 12, maxlength: 200, autocomplete: 'new-password' }, 'Leave blank to keep the current one')}`, onSubmit: async ({ password, active, ...v }) => { toast((await patchJson(`/api/users/${u.admin_id}`, { ...v, active: active === '1', ...(password ? { password } : {}) })).message); await draw(); } }); }
   });
-}
-
-function openEditUserModal(user) {
-  openModal({
-    eyebrow: 'MODIFY OPERATOR',
-    title: `Edit ${user.username}`,
-    bodyHtml: `
-      <div class="stack-form">
-        <div class="two-fields">
-          <div>
-            <label for="euRole">Role</label>
-            <select id="euRole">
-              <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>Admin</option>
-              <option value="analyst" ${user.role === 'analyst' ? 'selected' : ''}>Analyst</option>
-              <option value="viewer" ${user.role === 'viewer' ? 'selected' : ''}>Viewer</option>
-            </select>
-          </div>
-          <div>
-            <label for="euActive">Account Status</label>
-            <select id="euActive">
-              <option value="1" ${Number(user.active) === 1 ? 'selected' : ''}>Active</option>
-              <option value="0" ${Number(user.active) === 0 ? 'selected' : ''}>Disabled</option>
-            </select>
-          </div>
-        </div>
-        <div><label for="euName">Display name</label><input id="euName" maxlength="64" value="${esc(user.display_name || '')}"></div>
-        <div><label for="euPass">Reset password (leave blank to keep current)</label><input id="euPass" type="password" maxlength="200" placeholder="Minimum 12 characters"></div>
-      </div>`,
-    confirmLabel: 'Save Changes',
-    onConfirm: async (close) => {
-      const payload = {
-        role: document.getElementById('euRole').value,
-        active: document.getElementById('euActive').value === '1',
-        display_name: document.getElementById('euName').value.trim()
-      };
-      const pass = document.getElementById('euPass').value;
-      if (pass) payload.password = pass;
-      const res = await patchJson(`/api/users/${Number(user.admin_id)}`, payload);
-      close();
-      toast(res.message);
-      fetchUsers();
-    }
-  });
+  await draw();
 }

@@ -7,6 +7,7 @@ const { ROLES } = require('../utils/classify');
 const { hashPassword } = require('../utils/security');
 const { safeText } = require('../utils/text');
 const { audit } = require('../utils/audit');
+const { revokeSessions } = require('../utils/session_store');
 
 const router = express.Router();
 router.use(requireAdmin, requireRole('admin'));
@@ -29,7 +30,7 @@ router.post('/', checkCsrf, (req, res) => {
   if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) return res.status(422).json({ error: 'Username must be 3-32 letters, numbers, dot, dash, or underscore.' });
   const length = Array.from(password).length;
   if (length < 12 || length > 200 || Buffer.byteLength(password, 'utf8') > 800) return res.status(422).json({ error: 'Password must contain 12-200 characters.' });
-  if (!role) return res.status(422).json({ error: 'Choose an admin, analyst, or viewer role.' });
+  if (!role) return res.status(422).json({ error: 'Choose a supported role.' });
   if (displayName && !/^[\p{L}\p{N} ._' -]{1,64}$/u.test(displayName)) return res.status(422).json({ error: 'Display name contains unsupported characters.' });
   try {
     const created = db.prepare('INSERT INTO admins (username, password_hash, role, display_name, active) VALUES (?,?,?,?,1)')
@@ -48,7 +49,7 @@ router.patch('/:id', checkCsrf, (req, res) => {
   if (!user) return res.status(404).json({ error: 'Operator not found.' });
   const role = req.body.role === undefined ? user.role : req.body.role;
   const active = req.body.active === undefined ? user.active : (req.body.active ? 1 : 0);
-  if (!ROLES.includes(role)) return res.status(422).json({ error: 'Choose an admin, analyst, or viewer role.' });
+  if (!ROLES.includes(role)) return res.status(422).json({ error: 'Choose a supported role.' });
   if (user.role === 'admin' && user.active === 1 && (role !== 'admin' || active !== 1) && activeAdminCount(id) < 1) {
     return res.status(422).json({ error: 'Keep at least one active administrator.' });
   }
@@ -70,6 +71,7 @@ router.patch('/:id', checkCsrf, (req, res) => {
     db.prepare('UPDATE admins SET role=?, active=?, display_name=? WHERE admin_id=?')
       .run(role, active, nextDisplayName, id);
   }
+  if (password || !active || role !== user.role) revokeSessions(id, id === Number(req.session.adminId) ? req.sessionID : null);
   audit(req.session.adminId, 'user.update', user.username, `${role} active=${active}`);
   res.json({ ok: true, message: 'Operator updated.' });
 });

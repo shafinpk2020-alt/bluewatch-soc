@@ -1,303 +1,80 @@
-import { requestJson, postJson } from './api.js';
-import { setCsrf, setUser, setPendingTarget, canMutate } from './store.js';
-import { esc, toast, dateText, sevBadge, statusBadge, closeModal, closeDrawer } from './ui.js';
-import { startRouter, reloadCurrentView } from './router.js';
+import { get, requestJson, postJson } from './api.js';
+import { setCsrf, setUser, getOrigin, setOrigin } from './store.js';
+import { $, html, mount, toast, sev, status, when, empty, wire, icon } from './ui.js';
+import { route, navigate, refreshPage } from './router.js';
+import { startLive, onLive } from './live.js';
 
-let searchTimer = null;
+const by = (id) => document.getElementById(id);
+const badge = (id, n) => { const el = by(id); el.textContent = n > 99 ? '99+' : String(n); el.hidden = !n; };
+const row = (href, left, right) => html`<a class="pop-item" href="${href}"><span>${left}</span><span class="muted">${right}</span></a>`;
 
-function updateClock() {
-  const now = new Date();
-  const utcEl = document.getElementById('clockUtc');
-  const localEl = document.getElementById('clockLocal');
-  if (utcEl) {
-    utcEl.textContent = `${now.toISOString().slice(11, 19)} UTC`;
-  }
-  if (localEl) {
-    localEl.textContent = new Intl.DateTimeFormat(undefined, {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit'
-    }).format(now);
-  }
-}
-
-export async function refreshTopbarStatus() {
+export async function refreshCounts() {
   try {
-    const [health, notifs] = await Promise.all([
-      requestJson('/api/health').catch(() => ({ status: 'degraded' })),
-      requestJson('/api/notifications').catch(() => null)
-    ]);
-
-    const pill = document.getElementById('topbarSystemPill');
-    const dot = document.getElementById('topbarSystemDot');
-    const sideDot = document.getElementById('sidebarStatusDot');
-    const text = document.getElementById('topbarSystemText');
-    const ok = health?.status === 'ok';
-    pill?.classList.toggle('degraded', !ok);
-    dot?.classList.toggle('degraded', !ok);
-    sideDot?.classList.toggle('degraded', !ok);
-    if (text) text.textContent = ok ? 'OPERATIONAL' : 'DEGRADED';
-
-    if (notifs) {
-      const openAlerts = Number(notifs.counts?.open_alerts || 0);
-      const openIncidents = Number(notifs.counts?.open_incidents || 0);
-      const totalBadge = openAlerts + Number(notifs.counts?.escalated_incidents || 0);
-
-      const notifCount = document.getElementById('notifCount');
-      if (notifCount) {
-        notifCount.textContent = totalBadge > 99 ? '99+' : String(totalBadge);
-        notifCount.hidden = totalBadge === 0;
-      }
-
-      const navAlerts = document.getElementById('navAlertsBadge');
-      if (navAlerts) {
-        navAlerts.textContent = String(openAlerts);
-        navAlerts.hidden = openAlerts === 0;
-      }
-
-      const navInc = document.getElementById('navIncidentsBadge');
-      if (navInc) {
-        navInc.textContent = String(openIncidents);
-        navInc.hidden = openIncidents === 0;
-      }
-
-      renderNotifications(notifs);
-    }
-  } catch {
-    // Non-fatal background refresh error
-  }
+    const n = await get('/api/notifications');
+    badge('notifCount', n.counts.unread); badge('navAlerts', n.counts.queue_new); badge('navIncidents', n.counts.open_incidents);
+    mount(by('notifList'), n.inbox.length ? n.inbox.map((i) => html`<a class="pop-item ${i.read_at ? '' : 'unread'}" href="${i.link || '#/alerts'}"><span>${sev(i.severity)} <strong>${i.title}</strong><small>${i.body}</small></span><span class="muted">${when(i.created_at)}</span></a>`) : empty('No notifications', 'New high-risk alerts and assignments appear here.'));
+  } catch { /* the next refresh tries again */ }
 }
-
-function renderNotifications(data) {
-  const list = document.getElementById('notifList');
-  if (!list) return;
-  const alerts = data.alerts || [];
-  const incidents = data.incidents || [];
-
-  if (!alerts.length && !incidents.length) {
-    list.innerHTML = '<div class="empty-cell">No active alerts or open incidents.</div>';
-    return;
-  }
-
-  const alertHtml = alerts.map((a) => `
-    <div class="notif-item">
-      <div class="notif-item-top">
-        <span>${sevBadge(a.display_band)} <strong class="mono">${esc(a.username)}</strong></span>
-        ${statusBadge(a.status)}
-      </div>
-      <div class="muted">Source IP: <span class="mono">${esc(a.source_ip)}</span> · ${esc(a.failure_count)} failures</div>
-      <div class="notif-item-actions">
-        <button class="button button-small button-secondary" data-notif-alert="${Number(a.alert_id)}" type="button">Investigate</button>
-        ${a.status === 'new' && canMutate() ? `<button class="button button-small button-primary" data-notif-ack="${Number(a.alert_id)}" type="button">Acknowledge</button>` : ''}
-      </div>
-    </div>`).join('');
-
-  const incHtml = incidents.map((i) => `
-    <div class="notif-item">
-      <div class="notif-item-top">
-        <span>${sevBadge(i.severity)} <strong>#${Number(i.incident_id)}</strong></span>
-        ${statusBadge(i.status)}
-      </div>
-      <div>${esc(i.title)}</div>
-      <div class="notif-item-actions">
-        <button class="button button-small button-secondary" data-notif-inc="${Number(i.incident_id)}" type="button">Open Incident</button>
-      </div>
-    </div>`).join('');
-
-  list.innerHTML = alertHtml + incHtml;
+function renderSearch(d) {
+  const group = (name, rows) => rows?.length > 0 && html`<h3>${name}</h3>${rows}`;
+  const body = [
+    group('Alerts', d.detections?.map((a) => row(`#/alerts/${a.alert_id}`, html`${sev(a.severity)} ${a.title}`, a.alert_uid))),
+    group('Incidents', d.incidents?.map((i) => row(`#/incidents/${i.incident_id}`, html`#${i.incident_id} ${i.title}`, status(i.status)))),
+    group('Endpoints', d.endpoints?.map((e) => row(`#/endpoints/${e.endpoint_id}`, e.hostname, 'Endpoint'))),
+    group('Sign-in sources', d.ips?.map((i) => row(`#/hunting?pivot=ip&value=${encodeURIComponent(i.source_ip)}`, html`<span class="mono">${i.source_ip}</span>`, `${i.failures} failures`)))
+  ].filter(Boolean);
+  mount(by('searchPop'), [body, html`<a class="pop-item" href="#/events?q=${encodeURIComponent(`"${d.query.replaceAll('"', '')}"`)}&hours=720"><span>${icon('search')} Search all events for “${d.query}”</span></a>`]);
+  by('searchPop').hidden = false;
 }
-
-function renderSearchPopover(data) {
-  const pop = document.getElementById('searchPopover');
-  if (!pop) return;
-  const hasAny = (data.events?.length || 0) + (data.alerts?.length || 0) + (data.incidents?.length || 0) + (data.ips?.length || 0) > 0;
-  if (!hasAny) {
-    pop.innerHTML = `<div class="empty-cell">No matches for "${esc(data.query)}" in local database.</div>`;
-    pop.hidden = false;
-    return;
-  }
-  const sections = [];
-  if (data.ips?.length) {
-    sections.push(`<div class="search-group-title">IP Addresses</div>` + data.ips.map((ip) => `
-      <button class="search-result-item" data-search-ip="${esc(ip.source_ip)}" type="button">
-        <span class="mono text-strong">${esc(ip.source_ip)}</span>
-        <span class="muted">${ip.failures} failures · ${ip.is_blocked ? 'Blocked' : 'Not blocked'}</span>
-      </button>`).join(''));
-  }
-  if (data.alerts?.length) {
-    sections.push(`<div class="search-group-title">Alerts</div>` + data.alerts.map((a) => `
-      <button class="search-result-item" data-search-alert="${Number(a.alert_id)}" type="button">
-        <span>${sevBadge(a.display_band)} <strong class="mono">${esc(a.username)}</strong> (${esc(a.source_ip)})</span>
-        ${statusBadge(a.status)}
-      </button>`).join(''));
-  }
-  if (data.incidents?.length) {
-    sections.push(`<div class="search-group-title">Incidents</div>` + data.incidents.map((i) => `
-      <button class="search-result-item" data-search-inc="${Number(i.incident_id)}" type="button">
-        <span>#${Number(i.incident_id)} ${esc(i.title)}</span>
-        ${statusBadge(i.status)}
-      </button>`).join(''));
-  }
-  if (data.events?.length) {
-    sections.push(`<div class="search-group-title">Security Events</div>` + data.events.map((e) => `
-      <button class="search-result-item" data-search-event="${Number(e.event_id)}" type="button">
-        <span><strong class="mono">${esc(e.username)}</strong> @ <span class="mono">${esc(e.source_ip)}</span></span>
-        <span class="muted">${dateText(e.event_time)}</span>
-      </button>`).join(''));
-  }
-  pop.innerHTML = sections.join('');
-  pop.hidden = false;
-}
-
-function setupShellInteractions() {
-  document.getElementById('menuToggle')?.addEventListener('click', (event) => {
-    const sidebar = document.getElementById('sidebar');
-    sidebar?.classList.toggle('open');
-    event.currentTarget.setAttribute('aria-expanded', sidebar?.classList.contains('open') ? 'true' : 'false');
+function shell() {
+  const search = by('searchInput'), pop = by('searchPop'), notif = by('notifPop'), toggle = by('notifToggle');
+  let timer;
+  search.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = search.value.trim();
+    if (q.length < 2) { pop.hidden = true; return; }
+    timer = setTimeout(async () => { try { const d = await get('/api/search', { q }); if (search.value.trim() === q) renderSearch(d); } catch { pop.hidden = true; } }, 220);
   });
-
-  document.getElementById('signOut')?.addEventListener('click', async () => {
-    try {
-      await postJson('/api/auth/logout', {});
-      window.location.assign('/login.html');
-    } catch (error) {
-      toast(error.message, true);
-    }
-  });
-
-  const searchInput = document.getElementById('globalSearchInput');
-  const searchPop = document.getElementById('searchPopover');
-  searchInput?.addEventListener('input', () => {
-    clearTimeout(searchTimer);
-    const q = searchInput.value.trim();
-    if (q.length < 2) {
-      if (searchPop) searchPop.hidden = true;
-      return;
-    }
-    searchTimer = setTimeout(async () => {
-      try {
-        const res = await requestJson(`/api/search?q=${encodeURIComponent(q)}`);
-        renderSearchPopover(res);
-      } catch {
-        if (searchPop) searchPop.hidden = true;
-      }
-    }, 220);
-  });
-
-  searchPop?.addEventListener('click', (e) => {
-    const ipBtn = e.target.closest('[data-search-ip]');
-    const alertBtn = e.target.closest('[data-search-alert]');
-    const incBtn = e.target.closest('[data-search-inc]');
-    const evBtn = e.target.closest('[data-search-event]');
-    searchPop.hidden = true;
-    if (ipBtn) {
-      setPendingTarget('ip', ipBtn.dataset.searchIp);
-      location.hash = '#/intel';
-    } else if (alertBtn) {
-      setPendingTarget('alertId', Number(alertBtn.dataset.searchAlert));
-      location.hash = '#/alerts';
-    } else if (incBtn) {
-      setPendingTarget('incidentId', Number(incBtn.dataset.searchInc));
-      location.hash = '#/incidents';
-    } else if (evBtn) {
-      setPendingTarget('eventId', Number(evBtn.dataset.searchEvent));
-      location.hash = '#/events';
-    }
-  });
-
-  const notifToggle = document.getElementById('notifToggle');
-  const notifPop = document.getElementById('notifPopover');
-  notifToggle?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const opening = notifPop.hidden;
-    notifPop.hidden = !opening;
-    notifToggle.setAttribute('aria-expanded', opening ? 'true' : 'false');
-    if (opening) refreshTopbarStatus();
-  });
-
-  document.getElementById('notifViewAll')?.addEventListener('click', () => {
-    notifPop.hidden = true;
-    location.hash = '#/alerts';
-  });
-
-  document.getElementById('notifList')?.addEventListener('click', async (e) => {
-    const ack = e.target.closest('[data-notif-ack]');
-    const inv = e.target.closest('[data-notif-alert]');
-    const inc = e.target.closest('[data-notif-inc]');
-    if (ack) {
-      ack.disabled = true;
-      try {
-        await postJson(`/api/alerts/${Number(ack.dataset.notifAck)}/status`, { status: 'reviewing' });
-        toast('Alert acknowledged.');
-        await refreshTopbarStatus();
-        reloadCurrentView();
-      } catch (err) {
-        toast(err.message, true);
-      }
-    } else if (inv) {
-      notifPop.hidden = true;
-      setPendingTarget('alertId', Number(inv.dataset.notifAlert));
-      if (location.hash === '#/alerts') reloadCurrentView();
-      else location.hash = '#/alerts';
-    } else if (inc) {
-      notifPop.hidden = true;
-      setPendingTarget('incidentId', Number(inc.dataset.notifInc));
-      if (location.hash === '#/incidents') reloadCurrentView();
-      else location.hash = '#/incidents';
-    }
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('#globalSearchWrap') && searchPop) searchPop.hidden = true;
-    if (!e.target.closest('#notifWrap') && notifPop) {
-      notifPop.hidden = true;
-      notifToggle?.setAttribute('aria-expanded', 'false');
-    }
-  });
-
+  search.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !pop.hidden) $(pop, 'a')?.click(); });
+  const closeNotif = () => { notif.hidden = true; toggle.setAttribute('aria-expanded', 'false'); };
+  document.addEventListener('click', (e) => { if (!e.target.closest('#searchWrap') || e.target.closest('.pop-item')) pop.hidden = true; if (!e.target.closest('#notifWrap') || e.target.closest('.pop-item')) closeNotif(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
-      e.preventDefault();
-      searchInput?.focus();
-    } else if (e.key === 'Escape') {
-      closeModal();
-      closeDrawer();
-      if (searchPop) searchPop.hidden = true;
-      if (notifPop) notifPop.hidden = true;
-    }
+    if (e.key === 'Escape') { pop.hidden = true; closeNotif(); }
+    if (e.key === '/' && !e.target.closest('input,textarea,select,dialog')) { e.preventDefault(); search.focus(); }
+  });
+  const theme = () => { const light = document.documentElement.dataset.theme === 'light'; mount(by('themeToggle'), icon(light ? 'moon' : 'sun')); by('themeToggle').setAttribute('aria-label', light ? 'Use dark theme' : 'Use light theme'); };
+  theme();
+  by('origin').value = getOrigin();
+  wire(document.body, {
+    menu: () => { const open = by('sidebar').classList.toggle('open'); by('menuToggle').setAttribute('aria-expanded', String(open)); },
+    theme: () => { const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; document.documentElement.dataset.theme = next; try { localStorage.setItem('bw-theme', next); } catch { /* not saved */ } theme(); },
+    signout: async () => { await postJson('/api/auth/logout'); location.assign('/login.html'); },
+    origin: (el) => { setOrigin(el.value); route(); },
+    notifications: async () => { notif.hidden = !notif.hidden; toggle.setAttribute('aria-expanded', String(!notif.hidden)); if (!notif.hidden) await refreshCounts(); },
+    markRead: async () => { await postJson('/api/notifications/read'); await refreshCounts(); }
   });
 }
-
-async function start() {
-  try {
-    const me = await requestJson('/api/auth/me');
-    setCsrf(me.csrfToken);
-    setUser(me);
-    document.querySelector('meta[name="csrf-token"]')?.setAttribute('content', me.csrfToken);
-
-    const displayName = me.display_name || me.username;
-    document.getElementById('adminName').textContent = displayName;
-    document.getElementById('adminRole').textContent = String(me.role || 'viewer').toUpperCase();
-    document.getElementById('userInitial').textContent = Array.from(displayName)[0]?.toUpperCase() || 'A';
-    document.getElementById('appShell').hidden = false;
-
-    updateClock();
-    setInterval(updateClock, 1000);
-    setupShellInteractions();
-    startRouter(me.role);
-    refreshTopbarStatus();
-    setInterval(refreshTopbarStatus, 30000);
-  } catch {
-    window.location.replace('/login.html');
-  }
+function live() {
+  startLive((state) => { by('live').dataset.state = state; by('liveText').textContent = { live: 'Live', connecting: 'Connecting', offline: 'Reconnecting' }[state]; });
+  let timer = null;
+  onLive((type, data) => {
+    if (type === 'notification') toast(data.title, data.severity === 'critical');
+    // A burst of events becomes one refresh every two seconds. Open dialogs and half-typed forms are left alone.
+    timer ||= setTimeout(() => { timer = null; refreshCounts(); if (!document.querySelector('dialog[open]')) refreshPage(); }, 2000);
+  });
 }
-
-window.addEventListener('resize', () => {
-  if (['#/dashboard', '#/network', '#/reports'].includes(location.hash)) {
-    reloadCurrentView();
-  }
-});
-
+async function start() {
+  let me;
+  try { me = await requestJson('/api/auth/me'); } catch { location.replace('/login.html'); return; }
+  setCsrf(me.csrfToken); setUser(me);
+  by('userName').textContent = me.display_name || me.username; by('userRole').textContent = me.role_label;
+  by('userInitial').textContent = Array.from(me.display_name || me.username)[0].toUpperCase();
+  by('appShell').hidden = false;
+  const clock = () => { by('clock').textContent = `${new Date().toISOString().slice(11, 19)} UTC`; };
+  clock(); setInterval(clock, 1000);
+  document.querySelectorAll('[data-icon]').forEach((el) => mount(el, icon(el.dataset.icon)));
+  shell(); live(); refreshCounts(); setInterval(refreshCounts, 60000);
+  addEventListener('hashchange', route);
+  if (location.hash) route(); else navigate('#/dashboard');
+}
 start();

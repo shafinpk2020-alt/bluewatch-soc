@@ -1,253 +1,72 @@
-import { requestJson, postJson } from '../api.js';
-import { canMutate, consumePendingTarget } from '../store.js';
-import { esc, dateText, sevBadge, statusBadge, outcomeBadge, originBadge, toast, openModal, openDrawer } from '../ui.js';
-import { refreshTopbarStatus } from '../app.js';
+import { get, postJson } from '../api.js';
+import { can, getUser } from '../store.js';
+import { $, html, mount, wire, head, panel, table, pager, select, options, openModal, toast, words, icon, empty, sev, status, risk, when, ago, originTag, pivot, kv, notice, num, area, SEV } from '../ui.js';
+import { setParams } from '../router.js';
+import { origin, alertLink, eventRows, EVENT_HEADERS, showEvent, newIncident, updateAlert } from './shared.js';
 
-export async function loadAlerts() {
-  const root = document.getElementById('view-alerts');
-  if (!root) return;
+const CLASSES = [['true_positive', 'True positive: the behaviour was malicious or unauthorized'], ['false_positive', 'False positive: the rule was wrong'], ['benign', 'Benign: correct detection, expected activity'], ['undetermined', 'Undetermined: not enough evidence']];
+export default (root, ctx) => (ctx.id ? detail(root, ctx.id) : list(root, ctx.params));
 
-  if (!root.dataset.rendered) {
-    root.innerHTML = `
-      <div class="page-heading">
-        <div>
-          <p class="eyebrow">ALERT TRIAGE &amp; NOTIFICATION CENTER</p>
-          <h1>Alerts &amp; Notifications</h1>
-          <p class="muted">Investigate, acknowledge, escalate to incidents, and resolve Python analyzer detections.</p>
-        </div>
-        <div class="heading-actions">
-          ${canMutate() ? '<button class="button button-primary" id="alertRunScanBtn" type="button">⌖ Run Detection Scan</button>' : ''}
-        </div>
-      </div>
-
-      <div class="kpi-grid-4" id="alertKpis"></div>
-
-      <article class="panel table-panel mb-16">
-        <div class="filters-row">
-          <div class="search-box">
-            <span aria-hidden="true">⌕</span>
-            <input id="alSearch" type="search" maxlength="100" placeholder="Search username or IP…">
-          </div>
-          <select id="alBandFilter" aria-label="Filter by severity">
-            <option value="">All severities</option>
-            <option value="critical">Critical</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-          </select>
-          <select id="alStatusFilter" aria-label="Filter by status">
-            <option value="">All statuses</option>
-            <option value="new">New</option>
-            <option value="reviewing">Acknowledged (Reviewing)</option>
-            <option value="resolved">Resolved</option>
-          </select>
-          <button id="alApplyBtn" class="button button-secondary" type="button">Filter</button>
-        </div>
-
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr><th>ID</th><th>Severity</th><th>Target Account</th><th>Source IP</th><th>Failures</th><th>First → Last Seen (UTC)</th><th>Status</th><th>Actions</th></tr>
-            </thead>
-            <tbody id="alRows"><tr><td colspan="8" class="empty-cell">Loading alerts…</td></tr></tbody>
-          </table>
-        </div>
-      </article>
-
-      <div class="notice notice-info">
-        <strong>Severity Banding:</strong> Stored alerts use <span class="mono">low</span> (1× threshold), <span class="mono">medium</span> (2× threshold), and <span class="mono">high</span> (3× threshold). Display band <span class="mono">critical</span> highlights stored <span class="mono">high</span> alerts with ≥15 failures.
-      </div>`;
-
-    document.getElementById('alApplyBtn')?.addEventListener('click', fetchAlerts);
-    document.getElementById('alSearch')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchAlerts(); });
-    document.getElementById('alBandFilter')?.addEventListener('change', fetchAlerts);
-    document.getElementById('alStatusFilter')?.addEventListener('change', fetchAlerts);
-
-    document.getElementById('alertRunScanBtn')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      try {
-        const res = await postJson('/api/threats/scan', {});
-        toast(res.message);
-        await Promise.all([fetchAlerts(), refreshTopbarStatus()]);
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    document.getElementById('alRows')?.addEventListener('click', async (e) => {
-      const inv = e.target.closest('[data-inv-alert]');
-      const ack = e.target.closest('[data-ack-alert]');
-      const resBtn = e.target.closest('[data-resolve-alert]');
-      const reopen = e.target.closest('[data-reopen-alert]');
-      if (inv) inspectAlert(Number(inv.dataset.invAlert));
-      else if (ack) updateAlertStatus(Number(ack.dataset.ackAlert), 'reviewing');
-      else if (reopen) updateAlertStatus(Number(reopen.dataset.reopenAlert), 'new');
-      else if (resBtn) openResolveModal(Number(resBtn.dataset.resolveAlert));
-    });
-
-    root.dataset.rendered = '1';
+async function list(root, params) {
+  const s = { q: params.q || '', status: params.status ?? 'open', severity: params.severity || '', tier: params.tier || '', mine: params.mine || '', sort: params.sort || '', rule: params.rule || '', technique: params.technique || '', page: 1 };
+  const extra = s.rule || s.technique;
+  mount(root, [head('Alert Management', 'Heuristic detections from every rule. An alert shows behaviour worth checking, not a confirmed attack.'), html`<div class="kpis" id="counts"></div>`,
+    html`<section class="panel"><form class="filters" data-form="search"><label class="field grow"><span>Search title, address, user, host or ID</span><input name="q" value="${s.q}" maxlength="100"></label>
+      ${select('status', 'Status', [['open', 'Open'], 'new', 'acknowledged', 'investigating', 'closed', ['', 'All']], s.status, 'filter')}${select('severity', 'Severity', [['', 'Any'], ...SEV], s.severity, 'filter')}${select('tier', 'Queue', [['', 'Any'], ['L1', 'L1'], ['L2', 'L2'], ['L3', 'L3']], s.tier, 'filter')}${select('mine', 'Assigned', [['', 'Anyone'], ['1', 'To me']], s.mine, 'filter')}${select('sort', 'Order', [['', 'Highest risk'], ['time', 'Newest']], s.sort, 'filter')}
+      <button class="btn btn-primary" type="submit">Search</button>${extra && html`<a class="btn" href="#/alerts">Clear ${extra}</a>`}</form><div id="results"></div></section>`]);
+  async function load() {
+    const d = await get('/api/soc/alerts', { ...s, origin: origin() });
+    const count = (list, key, value) => list.find((x) => x[key] === value)?.n || 0, st = d.counts.status;
+    mount($(root, '#counts'), [['New', 'new'], ['Acknowledged', 'acknowledged'], ['Investigating', 'investigating'], ['Closed', 'closed']].map(([label, key]) => html`<a class="kpi" href="#/alerts?status=${key}"><span class="kpi-label">${label}</span><strong class="kpi-value">${num(count(st, 'status', key))}</strong></a>`));
+    mount($(root, '#results'), [table(['Severity', 'Alert', 'Risk', 'Source', 'Target', 'Status', 'Queue', 'Assigned', 'Last activity', 'Origin'], d.alerts.map((a) => [sev(a.severity), alertLink(a), risk(a.risk_score), pivot('ip', a.src_ip), html`<span class="nowrap">${a.target_asset || '—'}</span>`, status(a.classification || a.status), a.tier, a.assignee || html`<span class="muted">Nobody</span>`, html`<span title="Detected ${a.detected_at} UTC">${when(a.last_seen)}</span>`, originTag(a.data_origin)]), empty('No matching alerts', 'Detection rules run on every event that arrives.')), pager(d, 'alert')]);
   }
-
-  await fetchAlerts();
-
-  const pendingAlertId = consumePendingTarget('alertId');
-  if (pendingAlertId) inspectAlert(pendingAlertId);
+  const apply = () => { Object.assign(s, Object.fromEntries(new FormData($(root, 'form'))), { page: 1 }); setParams('alerts', { ...s, page: '' }); return load(); };
+  wire(root, { search: apply, filter: apply, page: (el) => { s.page = Number(el.dataset.page); return load(); } });
+  await load();
+  return () => (s.page === 1 ? load() : null);
 }
 
-async function fetchAlerts() {
-  const tbody = document.getElementById('alRows');
-  const kpis = document.getElementById('alertKpis');
-  if (!tbody) return;
-
-  const params = new URLSearchParams({
-    q: document.getElementById('alSearch')?.value.trim() || '',
-    band: document.getElementById('alBandFilter')?.value || '',
-    status: document.getElementById('alStatusFilter')?.value || ''
+async function detail(root, id) {
+  let alert, rule, playbooks = [], analysts = [];
+  async function load() {
+    const d = await get(`/api/soc/alerts/${id}`);
+    ({ alert, rule } = d);
+    if (can('playbook.run') && !playbooks.length) playbooks = (await get('/api/soc/playbooks')).playbooks.filter((p) => p.trigger_type !== 'incident');
+    if (can('incident.assign') && !analysts.length) ({ analysts } = await get('/api/soc/analysts'));
+    const a = alert, triage = can('alert.triage'), open = a.status !== 'closed';
+    const evidence = Object.entries(a.evidence).map(([k, v]) => [words(k), Array.isArray(v) ? v.join(', ') : v !== null && typeof v === 'object' ? JSON.stringify(v) : v]);
+    mount(root, [
+      html`<a href="#/alerts">${'\u2190'} All alerts</a>`,
+      head(a.title, html`${a.alert_uid} · ${rule ? html`<a href="#/threats?rule=${a.rule_id}">${a.rule_id} ${rule.name}</a>` : a.rule_id} · detected ${ago(a.detected_at)}`, triage && html`
+        ${a.status === 'new' && html`<button class="btn btn-primary" data-act="set" data-status="acknowledged" type="button">Acknowledge</button>`}
+        ${a.status === 'acknowledged' && html`<button class="btn btn-primary" data-act="set" data-status="investigating" type="button">Start investigating</button>`}
+        ${open && a.assignee_admin_id !== getUser().admin_id && html`<button class="btn" data-act="take" type="button">Assign to me</button>`}
+        ${a.incident_id ? html`<a class="btn" href="#/incidents/${a.incident_id}">Incident #${a.incident_id}</a>` : open && can('incident.create') && html`<button class="btn" data-act="incident" type="button">Open incident</button>`}
+        ${open ? html`<button class="btn" data-act="close" type="button">Close alert</button>` : html`<button class="btn" data-act="set" data-status="investigating" type="button">Reopen</button>`}`),
+      a.data_origin === 'simulated' ? notice(`Raised from simulated demonstration data. ${d.disclaimer}`, 'tone-sim') : notice(d.disclaimer),
+      html`<div class="grid-main"><div class="stack">
+        ${panel('Summary', html`<div class="stack">${rule && html`<p>${rule.description}</p>`}${kv([['Severity', sev(a.severity)], ['Risk score', risk(a.risk_score)], ['Status', status(a.status)], a.classification && ['Classification', words(a.classification)], ['Category', words(a.category)], ['Source', a.src_ip && pivot('ip', a.src_ip)], ['Target', a.target_asset], ['User', a.username && pivot('username', a.username)], ['Host', a.hostname && pivot('hostname', a.hostname)], ['First seen (UTC)', when(a.first_seen)], ['Last seen (UTC)', when(a.last_seen)], ['Origin', originTag(a.data_origin)]])}${a.closure_note && html`<div><h3>Closure note</h3><p>${a.closure_note}</p></div>`}</div>`)}
+        ${panel('Evidence', kv(evidence), { note: 'Values the rule measured' })}
+        ${panel('Source events', table(EVENT_HEADERS, eventRows(d.events), a.legacy_alert_id ? empty('Stored by the Python analyzer', 'This alert counts sign-in events. Correlate the source to see them.') : empty('The source events are no longer stored')), { flush: true, note: `${num(a.event_count)} event${a.event_count === 1 ? '' : 's'} in this alert${a.event_count > d.events.length && d.events.length ? `, newest ${d.events.length} shown` : ''}` })}
+        ${panel('Analyst notes', html`<div class="stack">${d.notes.length ? html`<ul class="log">${d.notes.map((n) => html`<li><header><span>${n.username || 'System'}</span>${when(n.created_at)}</header>${n.body}</li>`)}</ul>` : html`<p class="muted">No notes yet.</p>`}${triage && html`<form class="stack" data-form="note">${area('body', 'Add a note', '', 'rows="3" minlength="2" maxlength="2000" required')}<div><button class="btn" type="submit">Save note</button></div></form>`}</div>`)}
+      </div><div class="stack">
+        ${rule?.steps?.length && panel('Recommended investigation', html`<ol class="steps">${rule.steps.map((x) => html`<li>${x}</li>`)}</ol>`)}
+        ${triage && panel('Ownership', html`<div class="fields">${select('tier', 'Queue', [['L1', 'L1'], ['L2', 'L2'], ['L3', 'L3']], a.tier, 'tier')}${can('incident.assign') ? html`<label class="field"><span>Assigned to</span><select data-change="assign">${options([['', 'Nobody'], ...analysts.map((x) => [x.admin_id, x.username])], a.assignee_admin_id ?? '')}</select></label>` : html`<div class="field"><span>Assigned to</span><strong>${a.assignee || 'Nobody'}</strong></div>`}</div>`)}
+        ${panel('Why this risk score', html`<ul class="rows">${a.risk_factors.map((f) => html`<li><span>${words(f.factor)}</span><strong>+${f.points}</strong></li>`)}</ul>`, { note: `${a.risk_score} of 100` })}
+        ${a.techniques.length > 0 && panel('MITRE ATT&CK', html`<ul class="rows">${a.techniques.map((t) => html`<li><span><a href="${t.url}" target="_blank" rel="noopener noreferrer">${t.id} ${t.name}</a><small>${t.description}</small></span></li>`)}</ul>`)}
+        ${panel('Response', html`<div class="stack">${d.runs.length ? html`<ul class="rows">${d.runs.map((r) => html`<li><span>${r.name}<small>${ago(r.started_at)}</small></span><a href="#/automation">${status(r.status)}</a></li>`)}</ul>` : html`<p class="muted">No playbook has run.</p>`}${can('playbook.run') && playbooks.length > 0 && html`<form class="actions" data-form="run"><select name="playbook" aria-label="Playbook">${options(playbooks.map((p) => [p.playbook_id, p.name]))}</select><button class="btn" type="submit">${icon('play')}Run playbook</button></form>`}</div>`, { note: 'Disruptive steps always wait for approval' })}
+        ${panel('Related alerts', d.related.length ? html`<ul class="rows">${d.related.map((r) => html`<li><span><a href="#/alerts/${r.alert_id}">${r.title}</a><small>${ago(r.detected_at)}</small></span>${sev(r.severity)}</li>`)}</ul>` : html`<p class="muted">No other alert shares this source, host or user.</p>`)}
+      </div></div>`]);
+  }
+  const change = async (c) => { await updateAlert(id, c); await load(); };
+  wire(root, {
+    event: (el) => showEvent(el.dataset.id), set: (el) => change({ status: el.dataset.status }), take: () => change({ assignee_admin_id: getUser().admin_id, ...(alert.status === 'new' ? { status: 'acknowledged' } : {}) }),
+    tier: (el) => change({ tier: el.value }), assign: (el) => change({ assignee_admin_id: el.value ? Number(el.value) : null }),
+    note: async ({ body }) => { toast((await postJson(`/api/soc/alerts/${id}/notes`, { body })).message); await load(); },
+    run: async ({ playbook }) => { toast((await postJson(`/api/soc/playbooks/${playbook}/run`, { alert_id: Number(id) })).message); await load(); },
+    incident: () => newIncident({ title: alert.title, severity: alert.severity, source_ip: alert.src_ip || '', description: `Opened from ${alert.alert_uid} (${alert.rule_id}).`, alertIds: [alert.alert_id] }),
+    close: () => openModal({ title: 'Close alert', confirm: 'Close alert', note: 'The classification feeds the false-positive rate of this rule.', body: html`${select('classification', 'Classification', CLASSES)}${area('closure_note', 'What did you find?', '', 'rows="3" minlength="4" maxlength="250" required')}`, onSubmit: (values) => change({ status: 'closed', ...values }) })
   });
-
-  try {
-    const data = await requestJson(`/api/alerts?${params}`);
-    const list = data.alerts || [];
-
-    if (kpis) {
-      const counts = { critical: 0, high: 0, medium: 0, low: 0 };
-      list.forEach((a) => { if (Object.hasOwn(counts, a.display_band)) counts[a.display_band] += 1; });
-      kpis.innerHTML = `
-        <article class="kpi-card accent-red"><div class="kpi-top"><span>Critical Alerts</span></div><strong class="kpi-value">${counts.critical}</strong><span class="kpi-sub">≥${data.critical_failures || 15} failures</span></article>
-        <article class="kpi-card accent-orange"><div class="kpi-top"><span>High Alerts</span></div><strong class="kpi-value">${counts.high}</strong><span class="kpi-sub">3× threshold bursts</span></article>
-        <article class="kpi-card accent-amber"><div class="kpi-top"><span>Medium Alerts</span></div><strong class="kpi-value">${counts.medium}</strong><span class="kpi-sub">2× threshold bursts</span></article>
-        <article class="kpi-card accent-cyan"><div class="kpi-top"><span>Low Alerts</span></div><strong class="kpi-value">${counts.low}</strong><span class="kpi-sub">1× threshold bursts</span></article>`;
-    }
-
-    if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">No alerts match this filter. Run the Python analyzer if new failed login bursts were recorded.</td></tr>';
-      return;
-    }
-
-    const editable = canMutate();
-    tbody.innerHTML = list.map((a) => `
-      <tr>
-        <td class="mono">#${Number(a.alert_id)}</td>
-        <td>${sevBadge(a.display_band)}</td>
-        <td><strong class="mono">${esc(a.username)}</strong><br><span class="text-muted">Repeated failed logins</span></td>
-        <td class="mono">${esc(a.source_ip)}</td>
-        <td class="mono text-strong">${Number(a.failure_count)}</td>
-        <td class="mono">${dateText(a.first_seen_utc)}<br><span class="text-muted">→ ${dateText(a.last_seen_utc)}</span></td>
-        <td>${statusBadge(a.status)}${a.resolution_note ? `<br><span class="text-muted">${esc(a.resolution_note)}</span>` : ''}</td>
-        <td>
-          <div class="action-group">
-            <button class="button button-small button-secondary" data-inv-alert="${Number(a.alert_id)}" type="button">Investigate</button>
-            ${editable && a.status === 'new' ? `<button class="button button-small button-secondary" data-ack-alert="${Number(a.alert_id)}" type="button">Acknowledge</button>` : ''}
-            ${editable && a.status === 'reviewing' ? `<button class="button button-small button-secondary" data-reopen-alert="${Number(a.alert_id)}" type="button">Mark New</button>` : ''}
-            ${editable && a.status !== 'resolved' ? `<button class="button button-small button-primary" data-resolve-alert="${Number(a.alert_id)}" type="button">Resolve</button>` : ''}
-          </div>
-        </td>
-      </tr>`).join('');
-  } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">${esc(err.message)}</td></tr>`;
-  }
-}
-
-async function updateAlertStatus(alertId, status) {
-  try {
-    await postJson(`/api/alerts/${alertId}/status`, { status });
-    toast(`Alert #${alertId} status updated.`);
-    await Promise.all([fetchAlerts(), refreshTopbarStatus()]);
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-function openResolveModal(alertId, onDone) {
-  openModal({
-    eyebrow: 'ALERT RESOLUTION',
-    title: `Resolve Alert #${alertId}`,
-    subtitle: 'Document investigation findings before closing this alert.',
-    bodyHtml: `
-      <div class="stack-form">
-        <div>
-          <label for="alResNote">Resolution note (4-250 characters)</label>
-          <textarea id="alResNote" rows="3" maxlength="250" placeholder="e.g. Verified demo burst, blocked source IP, or confirmed benign activity" required></textarea>
-        </div>
-      </div>`,
-    confirmLabel: 'Resolve Alert',
-    onConfirm: async (close) => {
-      const res = await postJson(`/api/alerts/${alertId}/status`, {
-        status: 'resolved',
-        resolution_note: document.getElementById('alResNote').value.trim()
-      });
-      close();
-      toast(res.message || 'Alert resolved.');
-      await Promise.all([fetchAlerts(), refreshTopbarStatus()]);
-      if (onDone) onDone();
-    }
-  });
-}
-
-async function inspectAlert(alertId) {
-  const body = openDrawer({
-    eyebrow: 'ALERT INVESTIGATION',
-    title: `Alert #${alertId}`,
-    subtitle: 'Correlated failed login events and response actions',
-    bodyHtml: '<div class="empty-cell">Loading alert details…</div>'
-  });
-  if (!body) return;
-
-  try {
-    const data = await requestJson(`/api/alerts/${alertId}`);
-    const a = data.alert;
-    const editable = canMutate();
-    body.innerHTML = `
-      <div class="kv-grid">
-        <div class="kv-box"><span>Display Severity</span><strong>${sevBadge(a.display_band)} (stored: ${esc(a.severity)})</strong></div>
-        <div class="kv-box"><span>Workflow Status</span><strong>${statusBadge(a.status)}</strong></div>
-        <div class="kv-box"><span>Target Username</span><strong class="mono">${esc(a.username)}</strong></div>
-        <div class="kv-box"><span>Source IP</span><strong class="mono">${esc(a.source_ip)}</strong></div>
-        <div class="kv-box"><span>Failure Burst</span><strong class="mono">${a.failure_count} failed attempts</strong></div>
-        <div class="kv-box"><span>Window (UTC)</span><strong class="mono">${dateText(a.first_seen_utc)} → ${dateText(a.last_seen_utc)}</strong></div>
-      </div>
-
-      ${a.resolution_note ? `<div class="notice notice-info mb-16"><strong>Resolution Note:</strong> ${esc(a.resolution_note)}</div>` : ''}
-      ${data.incident ? `<div class="notice notice-warn mb-16"><strong>Linked Incident:</strong> #${Number(data.incident.incident_id)} ${esc(data.incident.title)} (${esc(data.incident.status)})</div>` : ''}
-
-      ${editable ? `
-        <div class="action-group mb-16">
-          ${a.status === 'new' ? '<button class="button button-secondary" id="drwAckAlert" type="button">Acknowledge</button>' : ''}
-          ${a.status !== 'resolved' ? '<button class="button button-primary" id="drwResAlert" type="button">Resolve Alert</button>' : ''}
-          ${!data.incident ? '<button class="button button-danger" id="drwEscalateAlert" type="button">⚑ Escalate to Incident</button>' : ''}
-        </div>` : ''}
-
-      <h3>Burst Events (${data.events.length})</h3>
-      ${data.events.length ? `
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th>ID</th><th>Time (UTC)</th><th>Outcome</th><th>Origin</th></tr></thead>
-            <tbody>
-              ${data.events.map((ev) => `<tr><td class="mono">#${Number(ev.event_id)}</td><td class="mono">${dateText(ev.event_time, true)}</td><td>${outcomeBadge(ev.outcome)}</td><td>${originBadge(ev.source)}</td></tr>`).join('')}
-            </tbody>
-          </table>
-        </div>` : '<p class="muted">No matching events found in window.</p>'}`;
-
-    document.getElementById('drwAckAlert')?.addEventListener('click', async () => {
-      await updateAlertStatus(alertId, 'reviewing');
-      inspectAlert(alertId);
-    });
-    document.getElementById('drwResAlert')?.addEventListener('click', () => {
-      openResolveModal(alertId, () => inspectAlert(alertId));
-    });
-    document.getElementById('drwEscalateAlert')?.addEventListener('click', async () => {
-      try {
-        const res = await postJson('/api/incidents', { alert_id: alertId });
-        toast(res.message || 'Incident created from alert.');
-        await Promise.all([refreshTopbarStatus(), inspectAlert(alertId)]);
-      } catch (err) {
-        toast(err.message, true);
-      }
-    });
-  } catch (err) {
-    body.innerHTML = `<div class="notice notice-error">${esc(err.message)}</div>`;
-  }
+  await load();
+  return () => (root.querySelector('textarea')?.value ? null : load());
 }
